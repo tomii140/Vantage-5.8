@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include "CoreMinimal.h"
@@ -21,9 +22,7 @@ enum class ETerminalMode : uint8
     Mode3D_Circular   UMETA(DisplayName = "3D Circular")
 };
 
-/**
- * Notifica qué activo financiero fue seleccionado desde un slot.
- */
+/** Notifica qué activo financiero fue seleccionado desde un slot. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
     FOnCryptoAssetSelected,
     const FString&,
@@ -32,28 +31,24 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
 
 /**
  * Notifica que el estado de paginación del terminal cambió.
- *
- * ACryptoNavigationActor escucha este evento para refrescar el contador
- * del widget. El terminal no necesita conocer ni administrar el widget.
+ * ACryptoNavigationActor escucha este evento para refrescar el widget.
  */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTerminalNavigationUpdated);
 
 /**
  * Actor principal del terminal de criptomonedas Vantage.
  *
- * Responsabilidades:
+ * RESPONSABILIDADES:
  * - Obtener y distribuir datos del Subsystem financiero.
  * - Crear y administrar los actores visuales de slots.
  * - Resolver las KEY y texturas de los activos.
  * - Calcular la distribución espacial.
  * - Administrar la paginación.
+ * - Emitir diagnósticos periódicos sin intervenir en el flujo financiero.
  *
- * La interfaz de navegación vive en ACryptoNavigationActor, un Actor
- * independiente que se comunica mediante OnTerminalNavigationUpdated
- * y conserva su propia referencia a este terminal.
+ * La navegación vive en ACryptoNavigationActor, un Actor independiente.
  *
- * Jerarquía de componentes:
- *
+ * Jerarquía:
  * RootComponent
  * └── SlotsRootComponent
  *     └── SpawnedSlots
@@ -68,137 +63,135 @@ public:
     ACryptoTerminalActor();
 
     // ========================================================
-    // CONFIGURACIÓN DE DEPURACIÓN
+    // CONFIGURACIÓN DE DEPURACIÓN EN PANTALLA
     // ========================================================
 
-    /** Intervalo entre impresiones periódicas de diagnóstico. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Debug", meta = (ClampMin = "0.1"))
+    /** Intervalo entre impresiones de información en pantalla. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Debug",
+        meta = (ClampMin = "0.1"))
     float PrintInterval = 2.0f;
 
-    /** Habilita o deshabilita los mensajes periódicos de depuración. */
+    /** Habilita o deshabilita la información de depuración en pantalla. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Debug")
     bool bEnableDebugOutput = true;
 
+    // ========================================================
+    // CONFIGURACIÓN DE DIAGNÓSTICOS PERIÓDICOS
+    // ========================================================
+
+    /**
+     * Activa el resumen periódico del estado de los slots.
+     * No controla ni modifica la frecuencia de actualización financiera.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Diagnostics")
+    bool bEnableDiagnostics = true;
+
+    /**
+     * Activa información individual de cada slot durante el diagnóstico.
+     * Se ejecuta únicamente cuando vence DiagnosticInterval.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Diagnostics")
+    bool bEnableDetailedDiagnostics = false;
+
+    /** Intervalo entre diagnósticos, expresado en segundos. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Diagnostics",
+        meta = (ClampMin = "1.0", ClampMax = "60.0"))
+    float DiagnosticInterval = 5.0f;
+
+    /**
+     * Si está activo, solo imprime el resumen cuando cambia su contenido.
+     * Los diagnósticos detallados se mantienen sujetos al temporizador.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Diagnostics")
+    bool bLogOnlyChanges = true;
 
     // ========================================================
     // CONFIGURACIÓN DE DISTRIBUCIÓN DE SLOTS
     // ========================================================
 
-    /** Modo espacial utilizado para distribuir las tarjetas. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout")
     ETerminalMode CurrentLayoutMode = ETerminalMode::Mode3D_Horizontal;
 
-    /** Cantidad de slots visibles simultáneamente. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout", meta = (ClampMin = "1", ClampMax = "25"))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout",
+        meta = (ClampMin = "1", ClampMax = "25"))
     int32 DisplaySlotCount = 5;
 
-    /** Separación entre slots según el modo de distribución. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout", meta = (ClampMin = "1.0"))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout",
+        meta = (ClampMin = "1.0"))
     float SlotSpacing = 120.0f;
 
-    /** Radio utilizado por la distribución circular. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout", meta = (ClampMin = "1.0"))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout",
+        meta = (ClampMin = "1.0"))
     float CircularLayoutRadius = 200.0f;
-
 
     // ========================================================
     // TRANSFORMACIÓN DEL GRUPO DE SLOTS
     // ========================================================
 
-    /** Componente padre exclusivo de los actores visuales de slots. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Vantage|Components")
     TObjectPtr<USceneComponent> SlotsRootComponent;
 
-    /** Posición local del conjunto completo de slots respecto al Root. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout|Transform")
     FVector SlotsRelativeLocation = FVector::ZeroVector;
 
-    /** Rotación local del conjunto completo de slots respecto al Root. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout|Transform")
     FRotator SlotsRelativeRotation = FRotator::ZeroRotator;
 
-    /** Escala local del conjunto completo de slots respecto al Root. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Layout|Transform")
     FVector SlotsRelativeScale = FVector::OneVector;
-
 
     // ========================================================
     // CONFIGURACIÓN DE ACTIVOS E ICONOS
     // ========================================================
 
-    /** Clase nativa o Blueprint utilizada para instanciar cada slot. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Setup")
     TSubclassOf<ACryptoSlotActor> BaseSlotClass;
 
-    /** Relación entre la KEY del activo y su textura de icono. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Setup")
     TMap<FString, TObjectPtr<UTexture2D>> CoinTextureMap;
 
-    /** Permite activar o desactivar la creación automática de slots. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vantage|Setup")
     bool bSpawnSlotActors = true;
-
 
     // ========================================================
     // EVENTOS PÚBLICOS
     // ========================================================
 
-    /** Evento emitido cuando el usuario selecciona un activo. */
     UPROPERTY(BlueprintAssignable, Category = "Vantage|Events")
     FOnCryptoAssetSelected OnCryptoAssetSelected;
 
-    /**
-     * Evento emitido cuando cambia el estado de paginación.
-     *
-     * ACryptoNavigationActor se suscribe para actualizar el contador
-     * visual, sin que este terminal conozca el UserWidget.
-     */
     UPROPERTY(BlueprintAssignable, Category = "Vantage|Events|Pagination")
     FOnTerminalNavigationUpdated OnTerminalNavigationUpdated;
-
 
     // ========================================================
     // API PÚBLICA: PAGINACIÓN Y ACTUALIZACIÓN
     // ========================================================
 
-    /** Establece el desplazamiento global de la paginación. */
     UFUNCTION(BlueprintCallable, Category = "Vantage|Terminal")
     static void SetGlobalScrollOffset(int32 NewOffset);
 
-    /** Devuelve el desplazamiento global actual. */
     UFUNCTION(BlueprintPure, Category = "Vantage|Terminal")
     static int32 GetGlobalScrollOffset();
 
-    /** Navega una cantidad relativa de páginas. */
     UFUNCTION(BlueprintCallable, Category = "Vantage|Terminal|Pagination")
     void NavigatePage(int32 PageDelta);
 
-    /** Devuelve el índice de página actual, comenzando en cero. */
     UFUNCTION(BlueprintPure, Category = "Vantage|Terminal|Pagination")
     int32 GetCurrentPageIndex() const;
 
-    /** Devuelve la cantidad total de páginas disponibles. */
     UFUNCTION(BlueprintCallable, Category = "Vantage|Terminal|Pagination")
     int32 GetTotalPageCount();
 
-    /** Solicita una actualización visual del terminal. */
     UFUNCTION(BlueprintCallable, Category = "Vantage|Terminal")
     void RefreshTerminal();
 
-    /** Calcula la posición local de un slot según el layout activo. */
     UFUNCTION(BlueprintCallable, Category = "Vantage|Layout")
     FVector CalculateSlotPosition(int32 Index, int32 TotalElements) const;
 
-    /** Procesa la selección de un activo desde un slot. */
     UFUNCTION(BlueprintCallable, Category = "Vantage|Input")
     void HandleSlotTap(const FString& AssetSymbol);
 
-
 protected:
-
-    // ========================================================
-    // CICLO DE VIDA Y EVENTOS INTERNOS
-    // ========================================================
 
     virtual void OnConstruction(const FTransform& Transform) override;
     virtual void BeginPlay() override;
@@ -208,12 +201,10 @@ protected:
     UFUNCTION()
     void HandleCryptoDataUpdated(const TArray<FCryptoAssetData>& UpdatedAssets);
 
-
 public:
 
-    /** Tick utilizado para detectar cambios de página y depuración. */
+    /** Detecta cambios de página y controla la depuración en pantalla. */
     virtual void Tick(float DeltaTime) override;
-
 
 private:
 
@@ -221,15 +212,13 @@ private:
     // ESTADO INTERNO
     // ========================================================
 
-    /** Subsystem financiero utilizado como fuente de datos. */
     UPROPERTY(Transient)
     TObjectPtr<UCryptoFinanceSubsystem> FinanceSubsystem;
 
-    /** Actores de slot creados y administrados por este terminal. */
     UPROPERTY(Transient)
     TArray<TObjectPtr<ACryptoSlotActor>> SpawnedSlots;
 
-    /** Tiempo acumulado para la salida periódica de diagnóstico. */
+    /** Tiempo acumulado para la depuración en pantalla. */
     float TimeSinceLastPrint = 0.0f;
 
     /** Último desplazamiento aplicado a los slots visibles. */
@@ -238,23 +227,28 @@ private:
     /** Desplazamiento compartido entre instancias del terminal. */
     static int32 GlobalScrollOffset;
 
+    // ========================================================
+    // ESTADO DEL SISTEMA DE DIAGNÓSTICO
+    // ========================================================
+
+    /** Handle privado del temporizador periódico. */
+    FTimerHandle DiagnosticTimerHandle;
+
+    /** Último resumen emitido; permite evitar mensajes repetidos. */
+    FString LastDiagnosticSummary;
 
     // ========================================================
     // FUNCIONES PRIVADAS DE GESTIÓN
     // ========================================================
 
-    /** Crea y adjunta los actores de slot a SlotsRootComponent. */
     void CreateSlotActors();
-
-    /** Actualiza los slots con los activos de la página actual. */
     void UpdateVisibleSlots();
-
-    /** Ajusta el desplazamiento a los límites del catálogo. */
     void ClampScrollOffset(int32 TotalAssets);
 
     /**
-     * Resuelve la KEY y textura del activo a partir de su símbolo.
-     * Devuelve false si no existe una presentación configurada.
+     * Resuelve la KEY y textura del activo.
+     * Devuelve true si encontró una KEY compatible.
+     * La validez de la textura se comprueba por separado.
      */
     bool ResolveAssetPresentation(
         const FString& AssetSymbol,
@@ -262,12 +256,23 @@ private:
         UTexture2D*& OutIconTexture
     ) const;
 
-    /** Aplica el transform editable al grupo de slots. */
     void ApplySlotsRootTransform();
 
-    /** Obtiene la referencia al Subsystem financiero. */
     UCryptoFinanceSubsystem* ResolveFinanceSubsystem();
 
-    /** Imprime información de los activos visibles para depuración. */
+    /** Imprime información de los activos visibles en pantalla. */
     void PrintVisibleAssets() const;
+
+    // ========================================================
+    // FUNCIONES PRIVADAS DE DIAGNÓSTICO
+    // ========================================================
+
+    /** Registra el temporizador de diagnóstico. */
+    void StartDiagnosticTimer();
+
+    /** Detiene y libera el temporizador de diagnóstico. */
+    void StopDiagnosticTimer();
+
+    /** Construye y emite el resumen periódico del estado visible. */
+    void EmitPeriodicDiagnostics();
 };

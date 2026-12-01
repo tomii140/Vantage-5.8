@@ -12,8 +12,6 @@ class UMaterialInstanceDynamic;
 class UTexture2D;
 
 /**
- * ACryptoSlotActor
- *
  * Representa visualmente un activo individual dentro del terminal.
  *
  * RESPONSABILIDADES:
@@ -21,7 +19,7 @@ class UTexture2D;
  * - Recibir la KEY identificadora del activo.
  * - Recibir la textura correspondiente a la criptomoneda.
  * - Crear una instancia dinámica e independiente del material.
- * - Aplicar la textura al plano 3D del icono.
+ * - Aplicar o limpiar la textura del plano 3D.
  * - Notificar a Blueprint cuando cambian los datos y la KEY.
  *
  * El Actor no consulta Binance ni accede directamente al Subsystem.
@@ -34,16 +32,7 @@ class VANTAGE_API ACryptoSlotActor : public AActor
 
 public:
 
-    // ------------------------------------------------------------
-    // CONSTRUCTOR
-    // ------------------------------------------------------------
-
-    /** Crea la jerarquía de componentes visuales del slot. */
     ACryptoSlotActor();
-
-    // ------------------------------------------------------------
-    // INICIALIZACIÓN
-    // ------------------------------------------------------------
 
     /**
      * Inicializa o actualiza el contenido del slot.
@@ -59,76 +48,54 @@ public:
         const FString& AssetKey
     );
 
-    /** Devuelve una copia de los datos actuales del slot. */
     UFUNCTION(BlueprintPure, Category = "Vantage|Slot")
     FCryptoAssetData GetCurrentAssetData() const;
 
-    /** Devuelve la KEY identificadora del activo actual. */
     UFUNCTION(BlueprintPure, Category = "Vantage|Slot")
     FString GetCurrentAssetKey() const;
 
 protected:
 
-    // ------------------------------------------------------------
-    // CICLO DE VIDA
-    // ------------------------------------------------------------
-
     virtual void BeginPlay() override;
 
-    // ------------------------------------------------------------
+    // ========================================================
     // COMPONENTES VISUALES
-    // ------------------------------------------------------------
+    // ========================================================
 
-    /** Malla principal que representa la tarjeta. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Vantage|Components")
     TObjectPtr<UStaticMeshComponent> CardMeshComponent;
 
-    /** Plano 3D donde se representa el logo de la criptomoneda. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Vantage|Components")
     TObjectPtr<UStaticMeshComponent> IconPlaneComponent;
 
-    /** Widget 3D encargado de mostrar los datos financieros. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Vantage|Components")
     TObjectPtr<UWidgetComponent> UIWidgetComponent;
 
-    // ------------------------------------------------------------
+    // ========================================================
     // CONFIGURACIÓN DEL MATERIAL
-    // ------------------------------------------------------------
+    // ========================================================
 
     /**
-     * Nombre del parámetro Texture2D del material.
-     *
-     * Debe coincidir exactamente con el nombre del parámetro
-     * Texture Sample Parameter2D del material.
+     * Debe coincidir exactamente con el parámetro Texture Sample
+     * Parameter2D del material asignado al IconPlaneComponent.
      */
-    UPROPERTY(
-        EditDefaultsOnly,
-        BlueprintReadOnly,
-        Category = "Vantage|Materials"
-    )
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Vantage|Materials")
     FName TextureParameterName = FName("IconTexture");
 
-    /**
-     * Índice del material de IconPlaneComponent que recibirá
-     * la instancia dinámica.
-     */
-    UPROPERTY(
-        EditDefaultsOnly,
-        BlueprintReadOnly,
-        Category = "Vantage|Materials",
-        meta = (ClampMin = "0")
-    )
+    /** Índice del material que recibirá la instancia dinámica. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
+        Category = "Vantage|Materials", meta = (ClampMin = "0"))
     int32 IconMaterialIndex = 0;
 
-    // ------------------------------------------------------------
+    // ========================================================
     // EVENTOS BLUEPRINT
-    // ------------------------------------------------------------
+    // ========================================================
 
     /**
      * Notifica a Blueprint que el slot recibió información nueva.
      *
-     * AssetData conserva el símbolo original del mercado, por ejemplo
-     * BTCUSDT. AssetKey contiene la abreviación visual, por ejemplo BTC.
+     * AssetData conserva el símbolo del mercado, por ejemplo BTCUSDT.
+     * AssetKey contiene la abreviación visual, por ejemplo BTC.
      *
      * Blueprint puede utilizar ambos parámetros para actualizar:
      * - WBP_CryptoSlot.
@@ -142,49 +109,45 @@ protected:
 
 private:
 
-    // ------------------------------------------------------------
+    // ========================================================
     // ESTADO INTERNO
-    // ------------------------------------------------------------
+    // ========================================================
 
-    /** Instancia dinámica independiente del material original. */
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> DynamicIconMaterial;
 
-    /** Datos financieros actuales del slot. */
     UPROPERTY(Transient)
     FCryptoAssetData CurrentAssetData;
 
-    /** KEY identificadora actual, por ejemplo BTC, ETH o BNB. */
     UPROPERTY(Transient)
     FString CurrentAssetKey;
 
-    /** Textura recibida desde el terminal. */
     UPROPERTY(Transient)
     TObjectPtr<UTexture2D> CurrentIconTexture;
 
-    /** Última textura aplicada correctamente al material dinámico. */
+    /** Última textura aplicada al parámetro dinámico. */
     UPROPERTY(Transient)
     TObjectPtr<UTexture2D> LastAppliedIconTexture;
 
-    /** Último símbolo para el que se informó que faltaba una textura. */
+    /** Último símbolo para el que se informó que faltaba textura. */
     FString LastMissingTextureSymbol;
+
+    /** Evita repetir el diagnóstico de ausencia de material. */
+    bool bHasLoggedMaterialFailure = false;
 
     /** Indica si el slot ya recibió una inicialización. */
     bool bHasInitializedData = false;
 
-    // ------------------------------------------------------------
+    // ========================================================
     // FUNCIONES INTERNAS
-    // ------------------------------------------------------------
+    // ========================================================
 
-    /**
-     * Crea la instancia dinámica del material.
-     * No crea una nueva instancia si ya existe una válida.
-     */
+    /** Crea una instancia dinámica si todavía no existe. */
     void CreateDynamicIconMaterial();
 
     /**
-     * Aplica CurrentIconTexture al parámetro configurado.
-     * También registra información de diagnóstico.
+     * Aplica la textura actual.
+     * Si es nullptr, limpia el parámetro para evitar logos anteriores.
      */
     void ApplyIconTexture();
 };
