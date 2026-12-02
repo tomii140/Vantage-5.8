@@ -1,168 +1,385 @@
+
 #include "CryptoFinanceSubsystem.h"
+#include <cstdlib>
+// ------------------------------------------------------------
+// MÓDULOS Y DEPENDENCIAS
+// ------------------------------------------------------------
 
-// Módulo que proporciona la implementación WebSocket de Unreal Engine.
 #include "WebSocketsModule.h"
-
-// FTSTicker: callbacks temporizados independientes del Tick de un Actor.
+#include "HttpModule.h"
+#include "Http.h"
+#include "Interfaces/IHttpRequest.h"
+#include "Interfaces/IHttpResponse.h"
 #include "Containers/Ticker.h"
-
-// Permite medir tiempo transcurrido sin depender del reloj del sistema.
 #include "HAL/PlatformTime.h"
-
-// Deserialización de los mensajes JSON enviados por Binance.
 #include "Serialization/JsonSerializer.h"
 #include "Dom/JsonObject.h"
-
-// Transfiere callbacks recibidos por red al Game Thread.
 #include "Async/Async.h"
 
+// ============================================================
+// CATÁLOGO
+// ============================================================
+
+/**
+ * El catálogo visual es independiente de los mercados disponibles.
+ *
+ * No se eliminan activos del catálogo cuando Binance los deslista.
+ * La disponibilidad se determina mediante exchangeInfo.
+ */
+static TArray<FString> BuildVantageDefaultCatalog()
+{
+    return
+    {
+        TEXT("GHSTUSDT"),
+        TEXT("AVAXUSDT"),
+        TEXT("BNBUSDT"),
+        TEXT("BTCUSDT"),
+        TEXT("BCHUSDT"),
+        TEXT("ADAUSDT"),
+        TEXT("LINKUSDT"),
+        TEXT("ATOMUSDT"),
+        TEXT("DAIUSDT"),
+        TEXT("DOGEUSDT"),
+        TEXT("ETHUSDT"),
+        TEXT("LTCUSDT"),
+        TEXT("XMRUSDT"),
+        TEXT("DOTUSDT"),
+        TEXT("POLUSDT"),
+        TEXT("RENDERUSDT"),
+        TEXT("SHIBUSDT"),
+        TEXT("SOLUSDT"),
+        TEXT("SUIUSDT"),
+        TEXT("USDTUSDT"),
+        TEXT("TONUSDT"),
+        TEXT("TRXUSDT"),
+        TEXT("UNIUSDT"),
+        TEXT("USDCUSDT"),
+        TEXT("XRPUSDT")
+    };
+}
+
+// ============================================================
+// VALIDACIONES AUXILIARES
+// ============================================================
+
+/**
+ * TryParseStrictDouble
+ *
+ * Convierte un FString a double y verifica que:
+ *
+ * - La cadena no esté vacía.
+ * - La conversión haya comenzado correctamente.
+ * - Toda la cadena haya sido procesada.
+ * - El resultado sea un número finito.
+ *
+ * Evita aceptar conversiones parciales como:
+ * "123.45ABC" -> 123.45
+ */
+static bool TryParseStrictDouble(const FString& Input, double& OutValue)
+{
+    const FString Trimmed = Input.TrimStartAndEnd();
+
+    if (Trimmed.IsEmpty())
+    {
+        return false;
+    }
+
+    TCHAR* EndPointer = nullptr;
+
+    // Conversión numérica mediante la función estándar de C.
+    const double ParsedValue = std::wcstod(
+        *Trimmed,
+        &EndPointer
+    );
+
+    // Comprobar que se haya convertido al menos un carácter.
+    if (EndPointer == *Trimmed)
+    {
+        return false;
+    }
+
+    // Comprobar que no queden caracteres sin procesar.
+    if (*EndPointer != TEXT('\0'))
+    {
+        return false;
+    }
+
+    // Rechazar NaN e infinitos.
+    if (!FMath::IsFinite(ParsedValue))
+    {
+        return false;
+    }
+
+    OutValue = ParsedValue;
+    return true;
+}
+
+/**
+ * ValidateExchangeInfoSnapshot
+ *
+ * Comprueba que exchangeInfo represente una respuesta estructuralmente
+ * válida antes de permitir que modifique los estados del catálogo.
+ *
+ * Una respuesta incompleta nunca debe provocar que los activos
+ * sean clasificados incorrectamente como INACTIVE.
+ */
+static bool ValidateExchangeInfoSnapshot(
+    const TSharedPtr<FJsonObject>& RootObject,
+    const TArray<FString>& TargetSymbols,
+    FString& OutReason)
+{
+    OutReason.Empty();
+
+    if (!RootObject.IsValid())
+    {
+        OutReason = TEXT("Objeto raíz JSON inválido.");
+        return false;
+    }
+
+    const TArray<TSharedPtr<FJsonValue>>* JsonSymbols = nullptr;
+
+    if (!RootObject->TryGetArrayField(TEXT("symbols"), JsonSymbols) ||
+        !JsonSymbols)
+    {
+        OutReason = TEXT("No existe el array symbols.");
+        return false;
+    }
+
+    if (JsonSymbols->IsEmpty())
+    {
+        OutReason = TEXT("El array symbols está vacío.");
+        return false;
+    }
+
+    TSet<FString> TargetSymbolSet;
+
+    for (const FString& Symbol : TargetSymbols)
+    {
+        TargetSymbolSet.Add(Symbol);
+    }
+
+    TSet<FString> ReceivedSymbols;
+
+    int32 ValidMarketCount = 0;
+
+    for (const TSharedPtr<FJsonValue>& Value : *JsonSymbols)
+    {
+        if (!Value.IsValid() ||
+            Value->Type != EJson::Object)
+        {
+            OutReason = TEXT("Se encontró una entrada de mercado inválida.");
+            return false;
+        }
+
+        const TSharedPtr<FJsonObject> MarketObject = Value->AsObject();
+
+        if (!MarketObject.IsValid())
+        {
+            OutReason = TEXT("No se pudo interpretar un mercado.");
+            return false;
+        }
+
+        FString Symbol;
+        FString MarketState;
+
+        if (!MarketObject->TryGetStringField(
+            TEXT("symbol"),
+            Symbol) ||
+            !MarketObject->TryGetStringField(
+                TEXT("status"),
+                MarketState))
+        {
+            OutReason =
+                TEXT("Un mercado no contiene los campos symbol/status.");
+
+            return false;
+        }
+
+        Symbol = Symbol.ToUpper().TrimStartAndEnd();
+
+        if (Symbol.IsEmpty())
+        {
+            OutReason = TEXT("Se encontró un símbolo vacío.");
+            return false;
+        }
+
+        if (ReceivedSymbols.Contains(Symbol))
+        {
+            OutReason = FString::Printf(
+                TEXT("Símbolo duplicado en exchangeInfo: %s."),
+                *Symbol
+            );
+
+            return false;
+        }
+
+        ReceivedSymbols.Add(Symbol);
+
+        // Los símbolos de nuestro catálogo necesitan permiso Spot
+        // explícito para poder ser clasificados.
+        if (TargetSymbolSet.Contains(Symbol))
+        {
+            bool bSpotTradingAllowed = false;
+
+            if (!MarketObject->TryGetBoolField(
+                TEXT("isSpotTradingAllowed"),
+                bSpotTradingAllowed))
+            {
+                OutReason = FString::Printf(
+                    TEXT("Falta isSpotTradingAllowed para %s."),
+                    *Symbol
+                );
+
+                return false;
+            }
+        }
+
+        ++ValidMarketCount;
+    }
+
+    if (ValidMarketCount <= 0)
+    {
+        OutReason = TEXT("No se encontraron mercados válidos.");
+        return false;
+    }
+
+    return true;
+}
 
 // ============================================================
 // CICLO DE VIDA
 // ============================================================
 
-/**
- * Initialize
- *
- * Prepara el catálogo, construye el filtro de símbolos y activa
- * los recursos necesarios para recibir y distribuir datos.
- */
-void UCryptoFinanceSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+void UCryptoFinanceSubsystem::Initialize(
+    FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
 
     bIsShuttingDown = false;
     bNewDataReceived = false;
+    bExchangeInfoValidated = false;
+    bExchangeInfoRequestInProgress = false;
 
     ConnectionState = EConnectionState::Disconnected;
-    ReconnectAttempt = 0;
+
     ConnectionGeneration = 0;
+    ReconnectAttempt = 0;
 
     LastMessageTimeSeconds = 0.0;
     ConnectionStartedAtSeconds = 0.0;
 
     // --------------------------------------------------------
-    // 1. ASEGURAR QUE EL MÓDULO WEBSOCKETS ESTÉ DISPONIBLE
+    // 1. ASEGURAR EL MÓDULO WEBSOCKETS
     // --------------------------------------------------------
 
     if (!FModuleManager::Get().IsModuleLoaded(TEXT("WebSockets")))
     {
-        FModuleManager::LoadModuleChecked<FWebSocketsModule>(TEXT("WebSockets"));
+        FModuleManager::LoadModuleChecked<FWebSocketsModule>(
+            TEXT("WebSockets")
+        );
     }
 
     // --------------------------------------------------------
-    // 2. CARGAR EL CATÁLOGO PREDETERMINADO SI ESTÁ VACÍO
+    // 2. ESTABLECER EL CATÁLOGO VISUAL DEFINITIVO
     // --------------------------------------------------------
 
     /*
-     * TargetSymbols es la fuente de verdad del orden de presentación.
-     * Si el editor ya proporcionó una lista, no la reemplazamos.
+     * Se fija el catálogo acordado para Vantage.
+     *
+     * Esto también evita que una configuración antigua guardada
+     * en el proyecto mantenga símbolos que ya no corresponden.
+     *
+     * La disponibilidad de cada mercado NO se decide aquí.
      */
-    if (TargetSymbols.IsEmpty())
-    {
-        TargetSymbols =
-        {
-            TEXT("BTCUSDT"), TEXT("ETHUSDT"), TEXT("BNBUSDT"),
-            TEXT("SOLUSDT"), TEXT("XRPUSDT"), TEXT("ADAUSDT"),
-            TEXT("DOGEUSDT"), TEXT("AVAXUSDT"), TEXT("DOTUSDT"),
-            TEXT("LINKUSDT"), TEXT("TRXUSDT"), TEXT("TONUSDT"),
-            TEXT("SHIBUSDT"), TEXT("LTCUSDT"), TEXT("BCHUSDT"),
-            TEXT("UNIUSDT"), TEXT("NEARUSDT"), TEXT("APTUSDT"),
-            TEXT("ATOMUSDT"), TEXT("ETCUSDT"), TEXT("FILUSDT"),
-            TEXT("ICPUSDT"), TEXT("ARBUSDT"), TEXT("OPUSDT"),
-            TEXT("SUIUSDT")
-        };
-    }
+    TargetSymbols = BuildVantageDefaultCatalog();
 
     // --------------------------------------------------------
-    // 3. NORMALIZAR Y ELIMINAR SÍMBOLOS DUPLICADOS
+    // 3. NORMALIZAR Y DEDUPLICAR
     // --------------------------------------------------------
 
-    /*
-     * Se conserva la primera aparición de cada símbolo.
-     * TSet detecta duplicados y TArray conserva el orden original.
-     */
     TSet<FString> UniqueSymbols;
     TArray<FString> NormalizedSymbols;
-
-    NormalizedSymbols.Reserve(TargetSymbols.Num());
-    UniqueSymbols.Reserve(TargetSymbols.Num());
 
     for (FString Symbol : TargetSymbols)
     {
         Symbol = Symbol.ToUpper().TrimStartAndEnd();
 
-        if (Symbol.IsEmpty())
+        if (Symbol.IsEmpty() || UniqueSymbols.Contains(Symbol))
         {
             continue;
         }
 
-        if (!UniqueSymbols.Contains(Symbol))
-        {
-            UniqueSymbols.Add(Symbol);
-            NormalizedSymbols.Add(MoveTemp(Symbol));
-        }
+        UniqueSymbols.Add(Symbol);
+        NormalizedSymbols.Add(MoveTemp(Symbol));
     }
 
     TargetSymbols = MoveTemp(NormalizedSymbols);
 
     // --------------------------------------------------------
-    // 4. CONSTRUIR EL FILTRO DE PERTENENCIA UNA SOLA VEZ
+    // 4. CREAR ESTADOS INICIALES
     // --------------------------------------------------------
 
-    /*
-     * AllowedSymbols se consulta para cada activo recibido,
-     * pero solo se construye aquí.
-     */
-    AllowedSymbols.Reset();
-    AllowedSymbols.Reserve(TargetSymbols.Num());
-
-    for (const FString& Symbol : TargetSymbols)
     {
-        AllowedSymbols.Add(Symbol);
+        FScopeLock Lock(&Mutex);
+
+        AssetCache.Reset();
+        AllowedSymbols.Reset();
+        MarketStatuses.Reset();
+
+        for (const FString& Symbol : TargetSymbols)
+        {
+            FCryptoAssetStatus InitialStatus;
+
+            InitialStatus.Status = ECryptoAssetStatus::NoData;
+
+            InitialStatus.Reason =
+                TEXT("Esperando validación de disponibilidad en Binance.");
+
+            InitialStatus.bMarketAvailable = false;
+            InitialStatus.bHasValidData = false;
+
+            MarketStatuses.Add(Symbol, InitialStatus);
+        }
     }
 
     // --------------------------------------------------------
-    // 5. VALIDAR EL INTERVALO DE DISTRIBUCIÓN
+    // 5. CONFIGURAR INTERVALOS
     // --------------------------------------------------------
 
     UpdateInterval = FMath::Clamp(UpdateInterval, 0.2f, 0.3f);
 
     // --------------------------------------------------------
-    // 6. ACTIVAR LOS TICKERS Y LA CONEXIÓN
+    // 6. ACTIVAR DISTRIBUCIÓN Y WATCHDOG
     // --------------------------------------------------------
 
     SetupTicker();
     SetupWatchdogTicker();
-    ConnectWebSocket();
+
+    // --------------------------------------------------------
+    // 7. CONSULTAR BINANCE ANTES DE ABRIR EL WEBSOCKET
+    // --------------------------------------------------------
+
+    RequestExchangeInfo();
 
     UE_LOG(
         LogTemp,
         Log,
-        TEXT("[Vantage] Subsistema financiero inicializado.")
+        TEXT("[Vantage] Subsistema financiero inicializado. Catálogo: %d activos."),
+        TargetSymbols.Num()
     );
 }
 
 
-/**
- * Deinitialize
- *
- * Invalida primero las operaciones pendientes. Después retira
- * los tickers y cierra el WebSocket.
- *
- * El orden es importante: los callbacks que lleguen durante el cierre
- * serán descartados mediante bIsShuttingDown y ConnectionGeneration.
- */
 void UCryptoFinanceSubsystem::Deinitialize()
 {
     bIsShuttingDown = true;
     ConnectionState = EConnectionState::ShuttingDown;
 
-    // Invalida las tareas y callbacks asociados a conexiones anteriores.
+    // Invalida callbacks de conexiones anteriores.
     ++ConnectionGeneration;
 
     // --------------------------------------------------------
-    // 1. RETIRAR EL TICKER DE DISTRIBUCIÓN
+    // RETIRAR TICKERS
     // --------------------------------------------------------
 
     if (TickerHandle.IsValid())
@@ -171,19 +388,11 @@ void UCryptoFinanceSubsystem::Deinitialize()
         TickerHandle.Reset();
     }
 
-    // --------------------------------------------------------
-    // 2. RETIRAR EL WATCHDOG
-    // --------------------------------------------------------
-
     if (WatchdogTickerHandle.IsValid())
     {
         FTSTicker::GetCoreTicker().RemoveTicker(WatchdogTickerHandle);
         WatchdogTickerHandle.Reset();
     }
-
-    // --------------------------------------------------------
-    // 3. CANCELAR CUALQUIER REINTENTO PROGRAMADO
-    // --------------------------------------------------------
 
     if (ReconnectTickerHandle.IsValid())
     {
@@ -191,17 +400,33 @@ void UCryptoFinanceSubsystem::Deinitialize()
         ReconnectTickerHandle.Reset();
     }
 
+    if (ExchangeInfoRetryTickerHandle.IsValid())
+    {
+        FTSTicker::GetCoreTicker().RemoveTicker(
+            ExchangeInfoRetryTickerHandle
+        );
+
+        ExchangeInfoRetryTickerHandle.Reset();
+    }
+
     // --------------------------------------------------------
-    // 4. CERRAR Y LIBERAR EL WEBSOCKET
+    // CANCELAR SOLICITUD HTTP
+    // --------------------------------------------------------
+
+    if (ExchangeInfoRequest.IsValid())
+    {
+        ExchangeInfoRequest->CancelRequest();
+        ExchangeInfoRequest.Reset();
+    }
+
+    bExchangeInfoRequestInProgress = false;
+
+    // --------------------------------------------------------
+    // CERRAR WEBSOCKET
     // --------------------------------------------------------
 
     if (WebSocket.IsValid())
     {
-        /*
-         * Se conserva una referencia local durante Close().
-         * Los callbacks provocados por este cierre serán descartados
-         * porque el subsistema ya está en estado ShuttingDown.
-         */
         TSharedPtr<IWebSocket> SocketToClose = WebSocket;
         WebSocket.Reset();
 
@@ -220,67 +445,766 @@ void UCryptoFinanceSubsystem::Deinitialize()
     Super::Deinitialize();
 }
 
-
 // ============================================================
-// CONEXIÓN WEBSOCKET Y RECONEXIÓN AUTOMÁTICA
+// VALIDACIÓN DE MERCADOS: BINANCE EXCHANGE INFO
 // ============================================================
 
 /**
- * ConnectWebSocket
+ * RequestExchangeInfo
  *
- * Crea una nueva instancia del cliente y registra sus callbacks.
+ * Consulta la API REST oficial de Binance.
  *
- * Cada conexión recibe un identificador incremental. Los callbacks
- * capturan ese identificador y solo pueden modificar el subsistema
- * si todavía coincide con ConnectionGeneration.
+ * Un mercado solo se considera disponible cuando:
+ * - El símbolo existe.
+ * - Su estado es TRADING.
+ * - isSpotTradingAllowed es true.
  *
- * Esta función debe ejecutarse en Game Thread.
+ * Un error HTTP nunca convierte un activo en INACTIVE.
  */
-void UCryptoFinanceSubsystem::ConnectWebSocket()
+void UCryptoFinanceSubsystem::RequestExchangeInfo()
+{
+    if (bIsShuttingDown || bExchangeInfoRequestInProgress)
+    {
+        return;
+    }
+
+    bExchangeInfoRequestInProgress = true;
+
+    FHttpModule& HttpModule = FHttpModule::Get();
+
+    ExchangeInfoRequest = HttpModule.CreateRequest();
+
+    if (!ExchangeInfoRequest.IsValid())
+    {
+        bExchangeInfoRequestInProgress = false;
+
+        UE_LOG(
+            LogTemp,
+            Error,
+            TEXT("[Vantage] No se pudo crear la solicitud HTTP exchangeInfo.")
+        );
+
+        ScheduleExchangeInfoRetry();
+        return;
+    }
+
+    ExchangeInfoRequest->SetURL(
+        TEXT("https://api.binance.com/api/v3/exchangeInfo")
+    );
+
+    ExchangeInfoRequest->SetVerb(TEXT("GET"));
+
+    ExchangeInfoRequest->SetHeader(
+        TEXT("User-Agent"),
+        TEXT("Vantage-Unreal-Engine")
+    );
+
+    ExchangeInfoRequest->SetTimeout(20.0f);
+
+    ExchangeInfoRequest->OnProcessRequestComplete().BindUObject(
+        this,
+        &UCryptoFinanceSubsystem::HandleExchangeInfoResponse
+    );
+
+    UE_LOG(
+        LogTemp,
+        Log,
+        TEXT("[Vantage] Consultando disponibilidad de mercados en Binance...")
+    );
+
+    if (!ExchangeInfoRequest->ProcessRequest())
+    {
+        bExchangeInfoRequestInProgress = false;
+        ExchangeInfoRequest.Reset();
+
+        UE_LOG(
+            LogTemp,
+            Error,
+            TEXT("[Vantage] No se pudo iniciar la solicitud exchangeInfo.")
+        );
+
+        ScheduleExchangeInfoRetry();
+    }
+}
+
+
+/**
+ * HandleExchangeInfoResponse
+ *
+ * Recibe y valida la respuesta HTTP de Binance.
+ *
+ * Solo considera válida una respuesta que:
+ * - Tenga código HTTP 200.
+ * - Contenga JSON correctamente formado.
+ * - Incluya un array symbols válido y no vacío.
+ * - Contenga información estructuralmente válida.
+ *
+ * Un error de consulta nunca convierte un mercado en INACTIVE.
+ */
+void UCryptoFinanceSubsystem::HandleExchangeInfoResponse(
+    FHttpRequestPtr Request,
+    FHttpResponsePtr Response,
+    bool bWasSuccessful)
 {
     if (bIsShuttingDown)
     {
         return;
     }
 
-    // Evita crear otra conexión si ya existe una en curso o activa.
+    // Evita que una respuesta vieja interfiera con otra solicitud.
+    if (ExchangeInfoRequest.IsValid() &&
+        Request.Get() != ExchangeInfoRequest.Get())
+    {
+        return;
+    }
+
+    bExchangeInfoRequestInProgress = false;
+    ExchangeInfoRequest.Reset();
+
+    // --------------------------------------------------------
+    // 1. VALIDAR RESPUESTA HTTP
+    // --------------------------------------------------------
+
+    const bool bValidHttpResponse =
+        bWasSuccessful &&
+        Response.IsValid() &&
+        EHttpResponseCodes::IsOk(Response->GetResponseCode());
+
+    if (!bValidHttpResponse)
+    {
+        UE_LOG(
+            LogTemp,
+            Error,
+            TEXT("[Vantage] Falló exchangeInfo. No se puede confirmar disponibilidad.")
+        );
+
+        if (!bExchangeInfoValidated)
+        {
+            {
+                FScopeLock Lock(&Mutex);
+
+                for (const FString& Symbol : TargetSymbols)
+                {
+                    FCryptoAssetStatus& Status =
+                        MarketStatuses.FindOrAdd(Symbol);
+
+                    Status.Status = ECryptoAssetStatus::NoData;
+
+                    Status.Reason =
+                        TEXT("No se pudo verificar el mercado en Binance. Reintentando.");
+
+                    Status.bMarketAvailable = false;
+                    Status.bHasValidData = false;
+                }
+            }
+
+            NotifyDataChanged();
+        }
+
+        ScheduleExchangeInfoRetry();
+        return;
+    }
+
+    // --------------------------------------------------------
+    // 2. DESERIALIZAR JSON
+    // --------------------------------------------------------
+
+    TSharedPtr<FJsonObject> RootObject;
+
+    const FString ResponseString = Response->GetContentAsString();
+
+    const TSharedRef<TJsonReader<>> Reader =
+        TJsonReaderFactory<>::Create(ResponseString);
+
+    if (!FJsonSerializer::Deserialize(Reader, RootObject) ||
+        !RootObject.IsValid())
+    {
+        UE_LOG(
+            LogTemp,
+            Error,
+            TEXT("[Vantage] La respuesta exchangeInfo no contiene JSON válido.")
+        );
+
+        ScheduleExchangeInfoRetry();
+        return;
+    }
+
+    // --------------------------------------------------------
+    // 3. VALIDAR INTEGRIDAD DEL SNAPSHOT
+    // --------------------------------------------------------
+
+    FString ValidationReason;
+
+    if (!ValidateExchangeInfoSnapshot(
+        RootObject,
+        TargetSymbols,
+        ValidationReason))
+    {
+        UE_LOG(
+            LogTemp,
+            Error,
+            TEXT("[Vantage] exchangeInfo rechazado: %s"),
+            *ValidationReason
+        );
+
+        // No se modifican los estados actuales.
+        ScheduleExchangeInfoRetry();
+        return;
+    }
+
+    // --------------------------------------------------------
+    // 4. PROCESAR DISPONIBILIDAD
+    // --------------------------------------------------------
+
+    ApplyExchangeInfo(RootObject);
+
+    // La validación debe quedar activa ANTES de conectar.
+    bExchangeInfoValidated = true;
+
+    // --------------------------------------------------------
+    // 5. CONECTAR O MANTENER EL WEBSOCKET
+    // --------------------------------------------------------
+
+    /*
+     * ApplyExchangeInfo invalida el socket anterior únicamente
+     * cuando cambió el conjunto de mercados permitidos.
+     *
+     * Si no hubo cambios y ya estamos conectados, ConnectWebSocket
+     * detectará ese estado y no abrirá otra conexión.
+     */
+    ConnectWebSocket();
+
+    // --------------------------------------------------------
+    // 6. PROGRAMAR REVALIDACIÓN CADA 5 MINUTOS
+    // --------------------------------------------------------
+
+    if (ExchangeInfoRetryTickerHandle.IsValid())
+    {
+        FTSTicker::GetCoreTicker().RemoveTicker(
+            ExchangeInfoRetryTickerHandle
+        );
+
+        ExchangeInfoRetryTickerHandle.Reset();
+    }
+
+    ExchangeInfoRetryTickerHandle =
+        FTSTicker::GetCoreTicker().AddTicker(
+            FTickerDelegate::CreateUObject(
+                this,
+                &UCryptoFinanceSubsystem::HandleExchangeInfoRetry
+            ),
+            300.0f
+        );
+
+    UE_LOG(
+        LogTemp,
+        Log,
+        TEXT("[Vantage] exchangeInfo validado correctamente. Próxima revisión en 300 segundos.")
+    );
+}
+
+
+/**
+ * ApplyExchangeInfo
+ *
+ * Compara el catálogo visual completo con los mercados devueltos
+ * por Binance y construye los estados individuales.
+ *
+ * IMPORTANTE:
+ * - No elimina activos del catálogo visual.
+ * - Elimina datos de mercados que dejaron de estar permitidos.
+ * - Conserva datos anteriores si el mercado sigue permitido y
+ *   la lista de suscripciones no cambió.
+ * - Si cambia la lista de suscripciones, invalida los datos
+ *   anteriores y reinicia el WebSocket.
+ */
+void UCryptoFinanceSubsystem::ApplyExchangeInfo(
+    const TSharedPtr<FJsonObject>& RootObject)
+{
+    if (!RootObject.IsValid())
+    {
+        return;
+    }
+
+    const TArray<TSharedPtr<FJsonValue>>* JsonSymbols = nullptr;
+
+    if (!RootObject->TryGetArrayField(TEXT("symbols"), JsonSymbols) ||
+        !JsonSymbols ||
+        JsonSymbols->IsEmpty())
+    {
+        UE_LOG(
+            LogTemp,
+            Error,
+            TEXT("[Vantage] exchangeInfo no contiene mercados válidos.")
+        );
+
+        return;
+    }
+
+    // --------------------------------------------------------
+    // 1. INDEXAR LOS MERCADOS DEVUELTOS POR BINANCE
+    // --------------------------------------------------------
+
+    TMap<FString, TSharedPtr<FJsonObject>> BinanceMarkets;
+
+    for (const TSharedPtr<FJsonValue>& Value : *JsonSymbols)
+    {
+        if (!Value.IsValid())
+        {
+            continue;
+        }
+
+        const TSharedPtr<FJsonObject> MarketObject = Value->AsObject();
+
+        if (!MarketObject.IsValid())
+        {
+            continue;
+        }
+
+        FString Symbol;
+
+        if (!MarketObject->TryGetStringField(TEXT("symbol"), Symbol))
+        {
+            continue;
+        }
+
+        Symbol = Symbol.ToUpper().TrimStartAndEnd();
+
+        if (!Symbol.IsEmpty())
+        {
+            BinanceMarkets.Add(Symbol, MarketObject);
+        }
+    }
+
+    // --------------------------------------------------------
+    // 2. CONSTRUIR EL NUEVO CONJUNTO DE MERCADOS PERMITIDOS
+    // --------------------------------------------------------
+
+    TSet<FString> NewAllowedSymbols;
+
+    TMap<FString, FCryptoAssetStatus> NewStatuses;
+
+    int32 ActiveCount = 0;
+    int32 InactiveCount = 0;
+
+    for (const FString& Symbol : TargetSymbols)
+    {
+        FCryptoAssetStatus NewStatus;
+
+        const TSharedPtr<FJsonObject>* FoundMarket =
+            BinanceMarkets.Find(Symbol);
+
+        if (!FoundMarket || !FoundMarket->IsValid())
+        {
+            NewStatus.Status = ECryptoAssetStatus::Inactive;
+
+            NewStatus.Reason =
+                TEXT("Binance no reconoce este par de trading Spot.");
+
+            NewStatus.bMarketAvailable = false;
+            NewStatus.bHasValidData = false;
+
+            ++InactiveCount;
+        }
+        else
+        {
+            FString MarketState;
+            bool bSpotTradingAllowed = false;
+
+            (*FoundMarket)->TryGetStringField(
+                TEXT("status"),
+                MarketState
+            );
+
+            const bool bHasSpotPermission =
+                (*FoundMarket)->TryGetBoolField(
+                    TEXT("isSpotTradingAllowed"),
+                    bSpotTradingAllowed
+                );
+
+            if (MarketState == TEXT("TRADING") &&
+                bHasSpotPermission &&
+                bSpotTradingAllowed)
+            {
+                NewStatus.Status = ECryptoAssetStatus::NoData;
+
+                NewStatus.Reason =
+                    TEXT("Mercado Spot activo. Esperando datos de Binance.");
+
+                NewStatus.bMarketAvailable = true;
+                NewStatus.bHasValidData = false;
+
+                NewAllowedSymbols.Add(Symbol);
+
+                ++ActiveCount;
+            }
+            else
+            {
+                NewStatus.Status = ECryptoAssetStatus::Inactive;
+
+                if (MarketState != TEXT("TRADING"))
+                {
+                    NewStatus.Reason = FString::Printf(
+                        TEXT("Mercado no habilitado para trading. Estado Binance: %s."),
+                        *MarketState
+                    );
+                }
+                else
+                {
+                    NewStatus.Reason =
+                        TEXT("El mercado no permite trading Spot.");
+                }
+
+                NewStatus.bMarketAvailable = false;
+                NewStatus.bHasValidData = false;
+
+                ++InactiveCount;
+            }
+        }
+
+        NewStatuses.Add(Symbol, NewStatus);
+    }
+
+    // --------------------------------------------------------
+    // 3. COMPARAR Y APLICAR LOS NUEVOS ESTADOS
+    // --------------------------------------------------------
+
+    bool bAllowedSetChanged = false;
+
+    {
+        FScopeLock Lock(&Mutex);
+
+        // Comparar el conjunto anterior con el nuevo.
+        if (AllowedSymbols.Num() != NewAllowedSymbols.Num())
+        {
+            bAllowedSetChanged = true;
+        }
+        else
+        {
+            for (const FString& OldSymbol : AllowedSymbols)
+            {
+                if (!NewAllowedSymbols.Contains(OldSymbol))
+                {
+                    bAllowedSetChanged = true;
+                    break;
+                }
+            }
+        }
+
+        for (const FString& Symbol : TargetSymbols)
+        {
+            FCryptoAssetStatus* NewStatus = NewStatuses.Find(Symbol);
+
+            if (!NewStatus)
+            {
+                continue;
+            }
+
+            /*
+             * Si el mercado sigue permitido y ya teníamos datos
+             * válidos, conservarlos durante una revalidación normal.
+             */
+            if (NewAllowedSymbols.Contains(Symbol) &&
+                AllowedSymbols.Contains(Symbol))
+            {
+                FCryptoAssetStatus* PreviousStatus =
+                    MarketStatuses.Find(Symbol);
+
+                FCryptoAssetData* PreviousData =
+                    AssetCache.Find(Symbol);
+
+                if (PreviousStatus &&
+                    PreviousData &&
+                    PreviousStatus->bHasValidData)
+                {
+                    *NewStatus = *PreviousStatus;
+                }
+            }
+            else
+            {
+                // Si el mercado dejó de estar permitido, limpiar su caché.
+                AssetCache.Remove(Symbol);
+            }
+
+            MarketStatuses.Add(Symbol, *NewStatus);
+        }
+
+        // Reemplazar el conjunto de mercados permitidos.
+        AllowedSymbols = NewAllowedSymbols;
+
+        // Si cambió la lista de suscripciones, los datos anteriores
+        // ya no deben mostrarse como datos actuales.
+        if (bAllowedSetChanged)
+        {
+            for (const FString& Symbol : AllowedSymbols)
+            {
+                AssetCache.Remove(Symbol);
+
+                FCryptoAssetStatus* Status =
+                    MarketStatuses.Find(Symbol);
+
+                if (Status)
+                {
+                    Status->Status = ECryptoAssetStatus::NoData;
+
+                    Status->Reason =
+                        TEXT("Suscripciones actualizadas. Esperando nuevos datos de Binance.");
+
+                    Status->bMarketAvailable = true;
+                    Status->bHasValidData = false;
+                }
+            }
+        }
+
+        bNewDataReceived = true;
+    }
+
+    // --------------------------------------------------------
+    // 4. INVALIDAR EL SOCKET SI CAMBIARON LAS SUSCRIPCIONES
+    // --------------------------------------------------------
+
+    if (bAllowedSetChanged &&
+        (WebSocket.IsValid() ||
+            ConnectionState != EConnectionState::Disconnected))
+    {
+        UE_LOG(
+            LogTemp,
+            Warning,
+            TEXT("[Vantage] Cambió la lista de mercados Spot. Reiniciando WebSocket.")
+        );
+
+        // Invalida los callbacks del socket anterior.
+        ++ConnectionGeneration;
+
+        // Elimina cualquier reconexión pendiente.
+        if (ReconnectTickerHandle.IsValid())
+        {
+            FTSTicker::GetCoreTicker().RemoveTicker(
+                ReconnectTickerHandle
+            );
+
+            ReconnectTickerHandle.Reset();
+        }
+
+        // Reiniciar tiempos de conexión.
+        LastMessageTimeSeconds = 0.0;
+        ConnectionStartedAtSeconds = 0.0;
+
+        ConnectionState = EConnectionState::Disconnected;
+
+        if (WebSocket.IsValid())
+        {
+            TSharedPtr<IWebSocket> PreviousSocket = WebSocket;
+            WebSocket.Reset();
+
+            if (PreviousSocket->IsConnected())
+            {
+                PreviousSocket->Close();
+            }
+        }
+    }
+
+    UE_LOG(
+        LogTemp,
+        Log,
+        TEXT("[Vantage] exchangeInfo validado. Activos: %d | Inactivos: %d | Catálogo: %d | Cambió suscripción: %s"),
+        ActiveCount,
+        InactiveCount,
+        TargetSymbols.Num(),
+        bAllowedSetChanged ? TEXT("Sí") : TEXT("No")
+    );
+
+    NotifyDataChanged();
+}
+
+
+/**
+ * ScheduleExchangeInfoRetry
+ *
+ * Reintenta la validación sin modificar activos a INACTIVE.
+ */
+void UCryptoFinanceSubsystem::ScheduleExchangeInfoRetry()
+{
+    if (bIsShuttingDown || ExchangeInfoRetryTickerHandle.IsValid())
+    {
+        return;
+    }
+
+    ExchangeInfoRetryTickerHandle =
+        FTSTicker::GetCoreTicker().AddTicker(
+            FTickerDelegate::CreateUObject(
+                this,
+                &UCryptoFinanceSubsystem::HandleExchangeInfoRetry
+            ),
+            30.0f
+        );
+}
+
+
+/**
+ * HandleExchangeInfoRetry
+ *
+ * Reutilizado tanto para reintentos de error como para revalidaciones
+ * periódicas. Devuelve false porque cada ejecución es independiente.
+ */
+bool UCryptoFinanceSubsystem::HandleExchangeInfoRetry(float DeltaTime)
+{
+    ExchangeInfoRetryTickerHandle.Reset();
+
+    if (bIsShuttingDown)
+    {
+        return false;
+    }
+
+    RequestExchangeInfo();
+
+    return false;
+}
+
+
+/**
+ * MarkAllowedMarketsAsNoData
+ *
+ * Una caída de WebSocket no significa que un mercado esté deslistado.
+ * Por eso se conserva bMarketAvailable y se cambia el estado a NoData.
+ */
+void UCryptoFinanceSubsystem::MarkAllowedMarketsAsNoData(
+    const FString& Reason)
+{
+    {
+        FScopeLock Lock(&Mutex);
+
+        for (const FString& Symbol : AllowedSymbols)
+        {
+            FCryptoAssetStatus* Status = MarketStatuses.Find(Symbol);
+
+            if (!Status)
+            {
+                continue;
+            }
+
+            Status->Status = ECryptoAssetStatus::NoData;
+            Status->Reason = Reason;
+
+            Status->bMarketAvailable = true;
+            Status->bHasValidData = false;
+
+            // Elimina datos viejos para no mostrarlos como actuales.
+            AssetCache.Remove(Symbol);
+        }
+    }
+
+    NotifyDataChanged();
+}
+
+
+/**
+ * NotifyDataChanged
+ *
+ * Activa la distribución de una nueva instantánea.
+ */
+void UCryptoFinanceSubsystem::NotifyDataChanged()
+{
+    FScopeLock Lock(&Mutex);
+
+    bNewDataReceived = true;
+}
+
+// ============================================================
+// CONEXIÓN WEBSOCKET: COMBINED STREAMS
+// ============================================================
+
+/**
+ * BuildCombinedStreamUrl
+ *
+ * Construye una URL con un stream individual por mercado válido.
+ * Los símbolos se convierten a minúsculas, como exige Binance.
+ */
+FString UCryptoFinanceSubsystem::BuildCombinedStreamUrl() const
+{
+    FString Streams;
+
+    {
+        FScopeLock Lock(&Mutex);
+
+        for (const FString& Symbol : TargetSymbols)
+        {
+            if (!AllowedSymbols.Contains(Symbol))
+            {
+                continue;
+            }
+
+            if (!Streams.IsEmpty())
+            {
+                Streams += TEXT("/");
+            }
+
+            Streams += Symbol.ToLower();
+            Streams += TEXT("@miniTicker");
+        }
+    }
+
+    if (Streams.IsEmpty())
+    {
+        return FString();
+    }
+
+    return FString::Printf(
+        TEXT("wss://stream.binance.com:9443/stream?streams=%s"),
+        *Streams
+    );
+}
+
+
+/**
+ * ConnectWebSocket
+ *
+ * Solo se ejecuta después de validar exchangeInfo.
+ * Nunca intenta suscribirse a mercados que Binance no habilitó.
+ */
+void UCryptoFinanceSubsystem::ConnectWebSocket()
+{
+    if (bIsShuttingDown || !bExchangeInfoValidated)
+    {
+        return;
+    }
+
     if (ConnectionState == EConnectionState::Connecting ||
         ConnectionState == EConnectionState::Connected)
     {
         return;
     }
 
-    // Si quedara un reintento pendiente, se cancela antes de conectar.
+    const FString ServerUrl = BuildCombinedStreamUrl();
+
+    if (ServerUrl.IsEmpty())
+    {
+        UE_LOG(
+            LogTemp,
+            Warning,
+            TEXT("[Vantage] No hay streams válidos para abrir WebSocket.")
+        );
+
+        return;
+    }
+
     if (ReconnectTickerHandle.IsValid())
     {
         FTSTicker::GetCoreTicker().RemoveTicker(ReconnectTickerHandle);
         ReconnectTickerHandle.Reset();
     }
 
-    const FString ServerUrl =
-        TEXT("wss://stream.binance.com:9443/ws/!miniTicker@arr");
-
-    // Cada intento crea una nueva generación de conexión.
     const uint64 ThisGeneration = ++ConnectionGeneration;
 
     ConnectionState = EConnectionState::Connecting;
 
-    // El watchdog utilizará este instante para detectar handshakes bloqueados.
     ConnectionStartedAtSeconds = FPlatformTime::Seconds();
-
-    // Todavía no se recibió ningún mensaje para esta generación.
     LastMessageTimeSeconds = 0.0;
 
     WebSocket = FWebSocketsModule::Get().CreateWebSocket(ServerUrl);
 
     if (!WebSocket.IsValid())
     {
-        UE_LOG(
-            LogTemp,
-            Error,
-            TEXT("[Vantage] No se pudo crear el cliente WebSocket.")
-        );
-
         HandleConnectionFailure(
             ThisGeneration,
             TEXT("No se pudo crear el cliente WebSocket.")
@@ -292,16 +1216,12 @@ void UCryptoFinanceSubsystem::ConnectWebSocket()
     const TWeakObjectPtr<UCryptoFinanceSubsystem> WeakThis(this);
 
     // --------------------------------------------------------
-    // CALLBACK: CONEXIÓN EXITOSA
+    // CONEXIÓN EXITOSA
     // --------------------------------------------------------
 
     WebSocket->OnConnected().AddLambda(
         [WeakThis, ThisGeneration]()
         {
-            /*
-             * Los callbacks de red no modifican directamente el UObject.
-             * La confirmación del estado se realiza en Game Thread.
-             */
             AsyncTask(
                 ENamedThreads::GameThread,
                 [WeakThis, ThisGeneration]()
@@ -325,7 +1245,7 @@ void UCryptoFinanceSubsystem::ConnectWebSocket()
     );
 
     // --------------------------------------------------------
-    // CALLBACK: ERROR DE CONEXIÓN
+    // ERROR DE CONEXIÓN
     // --------------------------------------------------------
 
     WebSocket->OnConnectionError().AddLambda(
@@ -360,7 +1280,7 @@ void UCryptoFinanceSubsystem::ConnectWebSocket()
     );
 
     // --------------------------------------------------------
-    // CALLBACK: CONEXIÓN CERRADA
+    // CONEXIÓN CERRADA
     // --------------------------------------------------------
 
     WebSocket->OnClosed().AddLambda(
@@ -402,16 +1322,9 @@ void UCryptoFinanceSubsystem::ConnectWebSocket()
     );
 
     // --------------------------------------------------------
-    // CALLBACK: RECEPCIÓN DE MENSAJES
+    // RECEPCIÓN DE MENSAJES
     // --------------------------------------------------------
 
-    /*
-     * El callback puede ejecutarse fuera del Game Thread.
-     * Copiamos el mensaje y lo procesamos en el hilo principal.
-     *
-     * El momento de recepción también se registra en Game Thread.
-     * Ese dato es utilizado por el watchdog para detectar inactividad.
-     */
     WebSocket->OnMessage().AddLambda(
         [WeakThis, ThisGeneration](const FString& MessageString)
         {
@@ -434,10 +1347,9 @@ void UCryptoFinanceSubsystem::ConnectWebSocket()
                         return;
                     }
 
-                    // Actualiza el instante de recepción para el watchdog.
-                    Subsystem->LastMessageTimeSeconds = FPlatformTime::Seconds();
+                    Subsystem->LastMessageTimeSeconds =
+                        FPlatformTime::Seconds();
 
-                    // El procesamiento JSON también ocurre en Game Thread.
                     Subsystem->ProcessWebSocketMessage(MessageString);
                 }
             );
@@ -447,11 +1359,10 @@ void UCryptoFinanceSubsystem::ConnectWebSocket()
     UE_LOG(
         LogTemp,
         Log,
-        TEXT("[Vantage] Iniciando conexión WebSocket. Generación: %llu"),
+        TEXT("[Vantage] Conectando Combined Streams. Generación: %llu"),
         ThisGeneration
     );
 
-    // Los callbacks quedan registrados antes de iniciar la conexión.
     WebSocket->Connect();
 }
 
@@ -459,14 +1370,13 @@ void UCryptoFinanceSubsystem::ConnectWebSocket()
 /**
  * HandleSocketConnected
  *
- * Confirma que la conexión correspondiente a la generación indicada
- * sigue siendo la conexión vigente.
- *
- * Reinicia el contador de reintentos y el reloj de recepción.
+ * Confirma la conexión vigente y reinicia el backoff.
  */
-void UCryptoFinanceSubsystem::HandleSocketConnected(uint64 ConnectedGeneration)
+void UCryptoFinanceSubsystem::HandleSocketConnected(
+    uint64 ConnectedGeneration)
 {
-    if (bIsShuttingDown || !IsCurrentConnection(ConnectedGeneration))
+    if (bIsShuttingDown ||
+        !IsCurrentConnection(ConnectedGeneration))
     {
         return;
     }
@@ -476,7 +1386,6 @@ void UCryptoFinanceSubsystem::HandleSocketConnected(uint64 ConnectedGeneration)
 
     const double CurrentTime = FPlatformTime::Seconds();
 
-    // El timeout de mensajes comienza a contar desde la conexión exitosa.
     LastMessageTimeSeconds = CurrentTime;
     ConnectionStartedAtSeconds = CurrentTime;
 
@@ -489,7 +1398,7 @@ void UCryptoFinanceSubsystem::HandleSocketConnected(uint64 ConnectedGeneration)
     UE_LOG(
         LogTemp,
         Log,
-        TEXT("[Vantage] Conectado a Binance. Generación: %llu"),
+        TEXT("[Vantage] WebSocket conectado a Binance. Generación: %llu"),
         ConnectedGeneration
     );
 }
@@ -498,20 +1407,15 @@ void UCryptoFinanceSubsystem::HandleSocketConnected(uint64 ConnectedGeneration)
 /**
  * HandleConnectionFailure
  *
- * Centraliza el tratamiento de errores, cierres inesperados
- * y desconexiones detectadas por el watchdog.
- *
- * Primero verifica que el evento pertenezca al socket vigente.
- * Después invalida esa generación, libera el socket y programa un reintento.
- *
- * Si OnConnectionError y OnClosed llegan casi juntos, el segundo evento
- * será descartado por la validación de generación.
+ * Centraliza errores, cierres y timeouts.
+ * Una desconexión nunca convierte un mercado en INACTIVE.
  */
 void UCryptoFinanceSubsystem::HandleConnectionFailure(
     uint64 FailedGeneration,
     const FString& Reason)
 {
-    if (bIsShuttingDown || !IsCurrentConnection(FailedGeneration))
+    if (bIsShuttingDown ||
+        !IsCurrentConnection(FailedGeneration))
     {
         return;
     }
@@ -519,25 +1423,20 @@ void UCryptoFinanceSubsystem::HandleConnectionFailure(
     UE_LOG(
         LogTemp,
         Warning,
-        TEXT("[Vantage] Conexión perdida. %s"),
+        TEXT("[Vantage] Conexión perdida: %s"),
         *Reason
     );
 
-    // Invalida inmediatamente los callbacks del socket anterior.
+    // Invalida los callbacks del socket anterior.
     ++ConnectionGeneration;
 
     ConnectionState = EConnectionState::Disconnected;
 
-    // Reinicia los relojes asociados a la conexión que acaba de fallar.
     LastMessageTimeSeconds = 0.0;
     ConnectionStartedAtSeconds = 0.0;
 
     if (WebSocket.IsValid())
     {
-        /*
-         * Se conserva una referencia local durante Close().
-         * Si el cierre dispara OnClosed, su generación ya no será válida.
-         */
         TSharedPtr<IWebSocket> FailedSocket = WebSocket;
         WebSocket.Reset();
 
@@ -547,34 +1446,53 @@ void UCryptoFinanceSubsystem::HandleConnectionFailure(
         }
     }
 
+    MarkAllowedMarketsAsNoData(
+        TEXT("Mercado Spot confirmado. Sin datos por desconexión de Binance.")
+    );
+
     ScheduleReconnect();
+}
+
+
+/**
+ * IsCurrentConnection
+ *
+ * Impide que callbacks de sockets anteriores modifiquen el subsistema.
+ */
+bool UCryptoFinanceSubsystem::IsCurrentConnection(
+    uint64 CandidateGeneration) const
+{
+    return CandidateGeneration == ConnectionGeneration;
 }
 
 
 /**
  * ScheduleReconnect
  *
- * Programa un solo reintento mediante CoreTicker.
- *
  * Backoff exponencial:
- * 1 s -> 2 s -> 4 s -> 8 s -> 16 s -> 30 s -> 30 s...
- *
- * No existe un límite de intentos. El intervalo sí tiene un máximo.
+ * 1, 2, 4, 8, 16 y 30 segundos como máximo.
  */
 void UCryptoFinanceSubsystem::ScheduleReconnect()
 {
+    bool bHasAllowedMarkets = false;
+
+    {
+        FScopeLock Lock(&Mutex);
+
+        bHasAllowedMarkets = !AllowedSymbols.IsEmpty();
+    }
+
     if (bIsShuttingDown ||
         ConnectionState == EConnectionState::ShuttingDown ||
-        ReconnectTickerHandle.IsValid())
+        ReconnectTickerHandle.IsValid() ||
+        !bHasAllowedMarkets)
     {
         return;
     }
 
     const float ExponentialDelay =
-        ReconnectBaseDelay * FMath::Pow(
-            2.0f,
-            static_cast<float>(ReconnectAttempt)
-        );
+        ReconnectBaseDelay *
+        FMath::Pow(2.0f, static_cast<float>(ReconnectAttempt));
 
     const float Delay = FMath::Min(
         ExponentialDelay,
@@ -582,33 +1500,32 @@ void UCryptoFinanceSubsystem::ScheduleReconnect()
     );
 
     ++ReconnectAttempt;
+
     ConnectionState = EConnectionState::Reconnecting;
 
     UE_LOG(
         LogTemp,
         Warning,
-        TEXT("[Vantage] Próximo intento de reconexión en %.1f segundos. Intento: %d"),
+        TEXT("[Vantage] Reconexión en %.1f segundos. Intento: %d"),
         Delay,
         ReconnectAttempt
     );
 
-    ReconnectTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
-        FTickerDelegate::CreateUObject(
-            this,
-            &UCryptoFinanceSubsystem::HandleReconnectTimer
-        ),
-        Delay
-    );
+    ReconnectTickerHandle =
+        FTSTicker::GetCoreTicker().AddTicker(
+            FTickerDelegate::CreateUObject(
+                this,
+                &UCryptoFinanceSubsystem::HandleReconnectTimer
+            ),
+            Delay
+        );
 }
 
 
 /**
  * HandleReconnectTimer
  *
- * Callback de una sola ejecución. Limpia su propio handle e inicia
- * un nuevo intento de conexión.
- *
- * Devuelve false para que FTSTicker no lo repita.
+ * Ejecuta un único intento de reconexión.
  */
 bool UCryptoFinanceSubsystem::HandleReconnectTimer(float DeltaTime)
 {
@@ -620,43 +1537,15 @@ bool UCryptoFinanceSubsystem::HandleReconnectTimer(float DeltaTime)
         return false;
     }
 
-    UE_LOG(
-        LogTemp,
-        Log,
-        TEXT("[Vantage] Ejecutando intento de reconexión %d."),
-        ReconnectAttempt
-    );
-
     ConnectWebSocket();
 
     return false;
 }
 
-
-/**
- * IsCurrentConnection
- *
- * Verifica si un callback todavía pertenece al socket vigente.
- * La generación solo se modifica en Game Thread.
- */
-bool UCryptoFinanceSubsystem::IsCurrentConnection(uint64 CandidateGeneration) const
-{
-    return CandidateGeneration == ConnectionGeneration;
-}
-
-
 // ============================================================
-// WATCHDOG: SUPERVISIÓN DE LA CONEXIÓN
+// WATCHDOG
 // ============================================================
 
-/**
- * SetupWatchdogTicker
- *
- * Registra el callback periódico que supervisa la actividad del WebSocket.
- *
- * El watchdog no procesa mensajes ni modifica datos financieros.
- * Su única responsabilidad es detectar conexiones que dejaron de responder.
- */
 void UCryptoFinanceSubsystem::SetupWatchdogTicker()
 {
     if (WatchdogTickerHandle.IsValid())
@@ -665,20 +1554,20 @@ void UCryptoFinanceSubsystem::SetupWatchdogTicker()
         WatchdogTickerHandle.Reset();
     }
 
-    WatchdogTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
-        FTickerDelegate::CreateUObject(
-            this,
-            &UCryptoFinanceSubsystem::HandleWatchdogTicker
-        ),
-        WatchdogCheckInterval
-    );
+    WatchdogTickerHandle =
+        FTSTicker::GetCoreTicker().AddTicker(
+            FTickerDelegate::CreateUObject(
+                this,
+                &UCryptoFinanceSubsystem::HandleWatchdogTicker
+            ),
+            WatchdogCheckInterval
+        );
 
     UE_LOG(
         LogTemp,
         Log,
-        TEXT("[Vantage] Watchdog activado. Intervalo: %.1f s. Timeout: %.1f s."),
-        WatchdogCheckInterval,
-        static_cast<float>(MessageTimeoutSeconds)
+        TEXT("[Vantage] Watchdog activo. Intervalo: %.1f s."),
+        WatchdogCheckInterval
     );
 }
 
@@ -686,18 +1575,7 @@ void UCryptoFinanceSubsystem::SetupWatchdogTicker()
 /**
  * HandleWatchdogTicker
  *
- * Supervisa dos situaciones:
- *
- * 1. Connecting:
- *    El handshake no se completó dentro del tiempo permitido.
- *
- * 2. Connected:
- *    El socket dejó de entregar mensajes durante demasiado tiempo.
- *
- * Cuando detecta una de estas situaciones, utiliza HandleConnectionFailure().
- * De esta forma se reutilizan la invalidación de generaciones y el backoff.
- *
- * @return true para mantener activo el ticker.
+ * Supervisa handshakes y recepción de mensajes.
  */
 bool UCryptoFinanceSubsystem::HandleWatchdogTicker(float DeltaTime)
 {
@@ -709,29 +1587,20 @@ bool UCryptoFinanceSubsystem::HandleWatchdogTicker(float DeltaTime)
     const double CurrentTime = FPlatformTime::Seconds();
 
     // --------------------------------------------------------
-    // 1. DETECTAR HANDSHAKES QUE NO TERMINAN
+    // TIMEOUT DE HANDSHAKE
     // --------------------------------------------------------
 
     if (ConnectionState == EConnectionState::Connecting)
     {
-        const double ConnectionElapsed =
+        const double Elapsed =
             CurrentTime - ConnectionStartedAtSeconds;
 
         if (ConnectionStartedAtSeconds > 0.0 &&
-            ConnectionElapsed >= ConnectionTimeoutSeconds)
+            Elapsed >= ConnectionTimeoutSeconds)
         {
-            const uint64 TimedOutGeneration = ConnectionGeneration;
-
-            UE_LOG(
-                LogTemp,
-                Warning,
-                TEXT("[Vantage] Timeout durante el establecimiento de la conexión. Transcurrido: %.1f s."),
-                ConnectionElapsed
-            );
-
             HandleConnectionFailure(
-                TimedOutGeneration,
-                TEXT("Timeout: el handshake no se completó dentro del tiempo permitido.")
+                ConnectionGeneration,
+                TEXT("Timeout durante el handshake WebSocket.")
             );
         }
 
@@ -739,7 +1608,7 @@ bool UCryptoFinanceSubsystem::HandleWatchdogTicker(float DeltaTime)
     }
 
     // --------------------------------------------------------
-    // 2. DETECTAR CONEXIONES ACTIVAS SIN MENSAJES
+    // TIMEOUT DE RECEPCIÓN
     // --------------------------------------------------------
 
     if (ConnectionState == EConnectionState::Connected)
@@ -750,19 +1619,10 @@ bool UCryptoFinanceSubsystem::HandleWatchdogTicker(float DeltaTime)
         if (LastMessageTimeSeconds > 0.0 &&
             InactiveTime >= MessageTimeoutSeconds)
         {
-            const uint64 InactiveGeneration = ConnectionGeneration;
-
-            UE_LOG(
-                LogTemp,
-                Warning,
-                TEXT("[Vantage] Watchdog detectó inactividad. Último mensaje hace %.1f s."),
-                InactiveTime
-            );
-
             HandleConnectionFailure(
-                InactiveGeneration,
+                ConnectionGeneration,
                 FString::Printf(
-                    TEXT("Watchdog: no se recibieron mensajes durante %.1f segundos."),
+                    TEXT("Watchdog: sin mensajes durante %.1f segundos."),
                     InactiveTime
                 )
             );
@@ -772,192 +1632,246 @@ bool UCryptoFinanceSubsystem::HandleWatchdogTicker(float DeltaTime)
     return true;
 }
 
-
 // ============================================================
-// PROCESAMIENTO JSON
+// PROCESAMIENTO DE MENSAJES COMBINED STREAMS
 // ============================================================
 
 /**
  * ProcessWebSocketMessage
  *
- * Deserializa un arreglo miniTicker y actualiza solamente los símbolos
- * configurados. Se ejecuta en Game Thread.
+ * Binance Combined Streams envía un objeto envoltorio:
  *
- * Mutex protege el caché y la bandera de actualización frente
- * a futuras rutas de acceso concurrentes.
+ * {
+ *     "stream": "btcusdt@miniTicker",
+ *     "data": {
+ *         "s": "BTCUSDT",
+ *         "c": "...",
+ *         "o": "...",
+ *         "h": "...",
+ *         "l": "...",
+ *         "v": "..."
+ *     }
+ * }
+ *
+ * Procesamos exclusivamente el objeto data.
  */
-void UCryptoFinanceSubsystem::ProcessWebSocketMessage(const FString& MessageString)
+void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
+    const FString& MessageString)
 {
     // --------------------------------------------------------
-    // 1. DESERIALIZAR EL ARREGLO JSON
+    // 1. DESERIALIZAR EL MENSAJE
     // --------------------------------------------------------
 
-    TArray<TSharedPtr<FJsonValue>> JsonArray;
+    TSharedPtr<FJsonObject> RootObject;
 
     const TSharedRef<TJsonReader<>> Reader =
         TJsonReaderFactory<>::Create(MessageString);
 
-    if (!FJsonSerializer::Deserialize(Reader, JsonArray))
+    if (!FJsonSerializer::Deserialize(Reader, RootObject) ||
+        !RootObject.IsValid())
     {
         UE_LOG(
             LogTemp,
             Warning,
-            TEXT("[Vantage] No se pudo deserializar un mensaje de Binance.")
+            TEXT("[Vantage] Mensaje Combined Stream con JSON inválido.")
         );
 
         return;
     }
 
-    bool bUpdatedAny = false;
+    // --------------------------------------------------------
+    // 2. EXTRAER EL OBJETO DATA
+    // --------------------------------------------------------
+
+    const TSharedPtr<FJsonObject>* DataObjectPointer = nullptr;
+
+    if (!RootObject->TryGetObjectField(TEXT("data"), DataObjectPointer) ||
+        !DataObjectPointer ||
+        !DataObjectPointer->IsValid())
+    {
+        UE_LOG(
+            LogTemp,
+            Warning,
+            TEXT("[Vantage] Combined Stream sin objeto data.")
+        );
+
+        return;
+    }
+
+    const TSharedPtr<FJsonObject> DataObject = *DataObjectPointer;
 
     // --------------------------------------------------------
-    // 2. ACTUALIZAR EL CACHÉ BAJO BLOQUEO
+    // 3. EXTRAER Y NORMALIZAR EL SÍMBOLO
+    // --------------------------------------------------------
+
+    FString Symbol;
+
+    if (!DataObject->TryGetStringField(TEXT("s"), Symbol))
+    {
+        return;
+    }
+
+    Symbol = Symbol.ToUpper().TrimStartAndEnd();
+
+    if (Symbol.IsEmpty())
+    {
+        return;
+    }
+
+    // --------------------------------------------------------
+    // 4. FILTRAR MERCADOS NO AUTORIZADOS
     // --------------------------------------------------------
 
     {
         FScopeLock Lock(&Mutex);
 
-        for (const TSharedPtr<FJsonValue>& Value : JsonArray)
+        if (!AllowedSymbols.Contains(Symbol))
         {
-            if (!Value.IsValid())
-            {
-                continue;
-            }
+            return;
+        }
+    }
 
-            const TSharedPtr<FJsonObject> JsonObject = Value->AsObject();
+    // --------------------------------------------------------
+    // 5. LEER LOS CAMPOS DEL MINI TICKER
+    // --------------------------------------------------------
 
-            if (!JsonObject.IsValid())
-            {
-                continue;
-            }
+    FString LastPriceString;
+    FString OpenPriceString;
+    FString HighPriceString;
+    FString LowPriceString;
+    FString VolumeString;
 
-            // ------------------------------------------------
-            // 2.1. EXTRAER Y NORMALIZAR EL SÍMBOLO
-            // ------------------------------------------------
+    const bool bHasLastPrice =
+        DataObject->TryGetStringField(TEXT("c"), LastPriceString);
 
-            FString Symbol;
+    const bool bHasOpenPrice =
+        DataObject->TryGetStringField(TEXT("o"), OpenPriceString);
 
-            if (!JsonObject->TryGetStringField(TEXT("s"), Symbol))
-            {
-                continue;
-            }
+    const bool bHasHighPrice =
+        DataObject->TryGetStringField(TEXT("h"), HighPriceString);
 
-            Symbol = Symbol.ToUpper().TrimStartAndEnd();
+    const bool bHasLowPrice =
+        DataObject->TryGetStringField(TEXT("l"), LowPriceString);
 
-            if (Symbol.IsEmpty())
-            {
-                continue;
-            }
+    const bool bHasVolume =
+        DataObject->TryGetStringField(TEXT("v"), VolumeString);
 
-            // ------------------------------------------------
-            // 2.2. FILTRAR ANTES DE LEER EL RESTO DE LOS CAMPOS
-            // ------------------------------------------------
+    if (!bHasLastPrice ||
+        !bHasOpenPrice ||
+        !bHasHighPrice ||
+        !bHasLowPrice ||
+        !bHasVolume)
+    {
+        UE_LOG(
+            LogTemp,
+            Warning,
+            TEXT("[Vantage] Faltan campos financieros para %s."),
+            *Symbol
+        );
 
-            /*
-             * AllowedSymbols se creó durante Initialize().
-             * No se reconstruye durante el procesamiento normal.
-             */
-            if (!AllowedSymbols.Contains(Symbol))
-            {
-                continue;
-            }
+        return;
+    }
 
-            // ------------------------------------------------
-            // 2.3. EXTRAER LOS CAMPOS DEL MINI TICKER
-            // ------------------------------------------------
+    // --------------------------------------------------------
+    // 6. CONVERTIR Y VALIDAR LOS VALORES
+    // --------------------------------------------------------
 
-            FString LastPriceString;
-            FString OpenPriceString;
-            FString HighPriceString;
-            FString LowPriceString;
-            FString VolumeString;
+    double LastPrice = 0.0;
+    double OpenPrice = 0.0;
+    double HighPrice = 0.0;
+    double LowPrice = 0.0;
+    double Volume = 0.0;
 
-            const bool bHasLastPrice =
-                JsonObject->TryGetStringField(TEXT("c"), LastPriceString);
+    const bool bValidNumbers =
+        TryParseStrictDouble(LastPriceString, LastPrice) &&
+        TryParseStrictDouble(OpenPriceString, OpenPrice) &&
+        TryParseStrictDouble(HighPriceString, HighPrice) &&
+        TryParseStrictDouble(LowPriceString, LowPrice) &&
+        TryParseStrictDouble(VolumeString, Volume) &&
+        LastPrice > 0.0 &&
+        OpenPrice > 0.0 &&
+        HighPrice > 0.0 &&
+        LowPrice > 0.0 &&
+        Volume >= 0.0 &&
+        HighPrice >= LowPrice &&
+        LastPrice >= LowPrice &&
+        LastPrice <= HighPrice;
 
-            const bool bHasOpenPrice =
-                JsonObject->TryGetStringField(TEXT("o"), OpenPriceString);
+    if (!bValidNumbers)
+    {
+        UE_LOG(
+            LogTemp,
+            Warning,
+            TEXT("[Vantage] Datos numéricos inválidos para %s. c=%s o=%s h=%s l=%s v=%s"),
+            *Symbol,
+            *LastPriceString,
+            *OpenPriceString,
+            *HighPriceString,
+            *LowPriceString,
+            *VolumeString
+        );
 
-            const bool bHasHighPrice =
-                JsonObject->TryGetStringField(TEXT("h"), HighPriceString);
+        return;
+    }
 
-            const bool bHasLowPrice =
-                JsonObject->TryGetStringField(TEXT("l"), LowPriceString);
+    // --------------------------------------------------------
+    // 7. CONSTRUIR EL REGISTRO FINANCIERO
+    // --------------------------------------------------------
 
-            const bool bHasVolume =
-                JsonObject->TryGetStringField(TEXT("v"), VolumeString);
+    FCryptoAssetData AssetData;
 
-            // No almacenamos registros incompletos.
-            if (!bHasLastPrice ||
-                !bHasOpenPrice ||
-                !bHasHighPrice ||
-                !bHasLowPrice ||
-                !bHasVolume)
-            {
-                continue;
-            }
+    AssetData.Symbol = Symbol;
+    AssetData.LastPrice = LastPrice;
+    AssetData.HighPrice = HighPrice;
+    AssetData.LowPrice = LowPrice;
+    AssetData.Volume = Volume;
 
-            // ------------------------------------------------
-            // 2.4. CONVERTIR LOS VALORES A DOUBLE
-            // ------------------------------------------------
+    AssetData.PriceChange = LastPrice - OpenPrice;
 
-            const double LastPrice = FCString::Atod(*LastPriceString);
-            const double OpenPrice = FCString::Atod(*OpenPriceString);
-            const double HighPrice = FCString::Atod(*HighPriceString);
-            const double LowPrice = FCString::Atod(*LowPriceString);
-            const double Volume = FCString::Atod(*VolumeString);
+    AssetData.PriceChangePercent =
+        ((LastPrice - OpenPrice) / OpenPrice) * 100.0;
 
-            // ------------------------------------------------
-            // 2.5. CONSTRUIR EL REGISTRO DEL ACTIVO
-            // ------------------------------------------------
+    // --------------------------------------------------------
+    // 8. ACTUALIZAR CACHÉ Y ESTADO
+    // --------------------------------------------------------
 
-            FCryptoAssetData AssetData;
+    {
+        FScopeLock Lock(&Mutex);
 
-            AssetData.Symbol = Symbol;
-            AssetData.LastPrice = LastPrice;
-            AssetData.HighPrice = HighPrice;
-            AssetData.LowPrice = LowPrice;
-            AssetData.Volume = Volume;
-
-            // ------------------------------------------------
-            // 2.6. CALCULAR LAS VARIACIONES
-            // ------------------------------------------------
-
-            AssetData.PriceChange = LastPrice - OpenPrice;
-
-            AssetData.PriceChangePercent = (OpenPrice > 0.0)
-                ? ((LastPrice - OpenPrice) / OpenPrice) * 100.0
-                : 0.0;
-
-            // ------------------------------------------------
-            // 2.7. INSERTAR O REEMPLAZAR EN EL TMAP
-            // ------------------------------------------------
-
-            /*
-             * Add agrega el elemento si la clave no existe o reemplaza
-             * el valor anterior si el símbolo ya estaba almacenado.
-             */
-            AssetCache.Add(Symbol, MoveTemp(AssetData));
-            bUpdatedAny = true;
+        /*
+         * Volvemos a comprobar el mercado dentro del bloqueo.
+         * Así evitamos insertar datos si cambió la disponibilidad.
+         */
+        if (!AllowedSymbols.Contains(Symbol))
+        {
+            return;
         }
 
-        if (bUpdatedAny)
-        {
-            bNewDataReceived = true;
-        }
+        AssetCache.Add(Symbol, AssetData);
+
+        FCryptoAssetStatus& Status =
+            MarketStatuses.FindOrAdd(Symbol);
+
+        Status.Status = ECryptoAssetStatus::Active;
+
+        Status.Reason =
+            TEXT("Mercado activo. Recibiendo datos válidos de Binance.");
+
+        Status.bMarketAvailable = true;
+        Status.bHasValidData = true;
+
+        bNewDataReceived = true;
     }
 }
 
-
 // ============================================================
-// TICKER Y DISTRIBUCIÓN
+// DISTRIBUCIÓN PERIÓDICA
 // ============================================================
 
 /**
  * SetupTicker
  *
- * Registra HandleTicker en CoreTicker. Antes elimina un registro anterior
- * para impedir que se acumulen callbacks duplicados.
+ * Registra el ticker que distribuye snapshots al terminal.
  */
 void UCryptoFinanceSubsystem::SetupTicker()
 {
@@ -967,7 +1881,8 @@ void UCryptoFinanceSubsystem::SetupTicker()
         TickerHandle.Reset();
     }
 
-    const float ClampedInterval = FMath::Clamp(UpdateInterval, 0.2f, 0.3f);
+    const float ClampedInterval =
+        FMath::Clamp(UpdateInterval, 0.2f, 0.3f);
 
     TickerHandle = FTSTicker::GetCoreTicker().AddTicker(
         FTickerDelegate::CreateUObject(
@@ -982,8 +1897,8 @@ void UCryptoFinanceSubsystem::SetupTicker()
 /**
  * HandleTicker
  *
- * Comprueba si llegaron datos nuevos. Cuando corresponde, construye
- * una instantánea ordenada y emite el delegado fuera del bloqueo.
+ * Emite una instantánea completa del catálogo cuando hay cambios.
+ * Incluye placeholders para conservar los 25 activos.
  */
 bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
 {
@@ -993,6 +1908,7 @@ bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
     }
 
     bool bShouldBroadcast = false;
+
     TArray<FCryptoAssetData> SnapshotList;
 
     {
@@ -1003,16 +1919,11 @@ bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
             bNewDataReceived = false;
             bShouldBroadcast = true;
 
-            /*
-             * Se recorre TargetSymbols para entregar un orden determinista.
-             * No se agregan placeholders al evento: solo se distribuyen
-             * activos para los que ya se recibió información real.
-             */
-            BuildOrderedSnapshot(SnapshotList, false);
+            BuildOrderedSnapshot(SnapshotList, true);
         }
     }
 
-    // Nunca ejecutamos código externo mientras Mutex está tomado.
+    // El delegado se ejecuta fuera del bloqueo.
     if (bShouldBroadcast)
     {
         OnCryptoDataUpdated.Broadcast(SnapshotList);
@@ -1022,23 +1933,15 @@ bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
 }
 
 
-// ============================================================
-// CONSTRUCCIÓN DE SNAPSHOTS ORDENADOS
-// ============================================================
-
 /**
  * BuildOrderedSnapshot
  *
- * Recorre el catálogo y busca cada activo en AssetCache.
- * El llamador debe adquirir Mutex antes de invocar esta función.
- *
- * No se crea una segunda colección permanente: el array de salida
- * es una instantánea temporal para una consulta o emisión del delegado.
+ * Construye una lista siguiendo exactamente TargetSymbols.
+ * El llamador debe mantener Mutex adquirido.
  */
 void UCryptoFinanceSubsystem::BuildOrderedSnapshot(
     TArray<FCryptoAssetData>& OutAssets,
-    bool bIncludePlaceholders
-) const
+    bool bIncludePlaceholders) const
 {
     OutAssets.Reset();
     OutAssets.Reserve(TargetSymbols.Num());
@@ -1057,12 +1960,13 @@ void UCryptoFinanceSubsystem::BuildOrderedSnapshot(
         else if (bIncludePlaceholders)
         {
             FCryptoAssetData Placeholder;
+
             Placeholder.Symbol = Symbol;
+
             OutAssets.Add(MoveTemp(Placeholder));
         }
     }
 }
-
 
 // ============================================================
 // CONSULTAS PÚBLICAS
@@ -1071,16 +1975,14 @@ void UCryptoFinanceSubsystem::BuildOrderedSnapshot(
 /**
  * GetAssetData
  *
- * Busca un activo por símbolo y devuelve una copia independiente.
- * No se expone un puntero interno al TMap para evitar referencias
- * que podrían invalidarse cuando el mapa se modifique.
+ * Devuelve una copia de los datos financieros disponibles.
  */
 bool UCryptoFinanceSubsystem::GetAssetData(
     const FString& Symbol,
-    FCryptoAssetData& OutData
-)
+    FCryptoAssetData& OutData)
 {
-    const FString NormalizedSymbol = Symbol.ToUpper().TrimStartAndEnd();
+    const FString NormalizedSymbol =
+        Symbol.ToUpper().TrimStartAndEnd();
 
     if (NormalizedSymbol.IsEmpty())
     {
@@ -1089,7 +1991,8 @@ bool UCryptoFinanceSubsystem::GetAssetData(
 
     FScopeLock Lock(&Mutex);
 
-    if (const FCryptoAssetData* Found = AssetCache.Find(NormalizedSymbol))
+    if (const FCryptoAssetData* Found =
+        AssetCache.Find(NormalizedSymbol))
     {
         OutData = *Found;
         return true;
@@ -1102,12 +2005,13 @@ bool UCryptoFinanceSubsystem::GetAssetData(
 /**
  * GetAllAssets
  *
- * Devuelve los activos que ya recibieron datos, respetando TargetSymbols.
- * No depende del orden interno del TMap.
+ * Devuelve únicamente activos con datos recibidos.
  */
-void UCryptoFinanceSubsystem::GetAllAssets(TArray<FCryptoAssetData>& OutAssets)
+void UCryptoFinanceSubsystem::GetAllAssets(
+    TArray<FCryptoAssetData>& OutAssets)
 {
     FScopeLock Lock(&Mutex);
+
     BuildOrderedSnapshot(OutAssets, false);
 }
 
@@ -1115,17 +2019,81 @@ void UCryptoFinanceSubsystem::GetAllAssets(TArray<FCryptoAssetData>& OutAssets)
 /**
  * GetOrderedTargetAssets
  *
- * Devuelve una entrada por cada símbolo configurado.
- * Los activos que todavía no recibieron mensajes se representan
- * mediante placeholders.
- *
- * Este método es el indicado para terminales que necesitan posiciones
- * fijas y paginación estable desde el primer momento.
+ * Devuelve el catálogo completo.
+ * Los activos sin datos se representan mediante placeholders.
  */
 void UCryptoFinanceSubsystem::GetOrderedTargetAssets(
-    TArray<FCryptoAssetData>& OutOrderedAssets
-)
+    TArray<FCryptoAssetData>& OutOrderedAssets)
 {
     FScopeLock Lock(&Mutex);
+
     BuildOrderedSnapshot(OutOrderedAssets, true);
+}
+
+
+/**
+ * GetAssetStatus
+ *
+ * Obtiene el estado individual de un símbolo.
+ */
+bool UCryptoFinanceSubsystem::GetAssetStatus(
+    const FString& Symbol,
+    FCryptoAssetStatus& OutStatus)
+{
+    const FString NormalizedSymbol =
+        Symbol.ToUpper().TrimStartAndEnd();
+
+    if (NormalizedSymbol.IsEmpty())
+    {
+        return false;
+    }
+
+    FScopeLock Lock(&Mutex);
+
+    if (const FCryptoAssetStatus* Found =
+        MarketStatuses.Find(NormalizedSymbol))
+    {
+        OutStatus = *Found;
+        return true;
+    }
+
+    return false;
+}
+
+
+/**
+ * GetOrderedAssetStatuses
+ *
+ * Devuelve los estados en el mismo orden del catálogo visual.
+ */
+void UCryptoFinanceSubsystem::GetOrderedAssetStatuses(
+    TArray<FCryptoAssetStatus>& OutStatuses)
+{
+    FScopeLock Lock(&Mutex);
+
+    OutStatuses.Reset();
+    OutStatuses.Reserve(TargetSymbols.Num());
+
+    for (const FString& Symbol : TargetSymbols)
+    {
+        if (const FCryptoAssetStatus* Found =
+            MarketStatuses.Find(Symbol))
+        {
+            OutStatuses.Add(*Found);
+        }
+        else
+        {
+            FCryptoAssetStatus PlaceholderStatus;
+
+            PlaceholderStatus.Status = ECryptoAssetStatus::NoData;
+
+            PlaceholderStatus.Reason =
+                TEXT("Estado todavía no disponible.");
+
+            PlaceholderStatus.bMarketAvailable = false;
+            PlaceholderStatus.bHasValidData = false;
+
+            OutStatuses.Add(MoveTemp(PlaceholderStatus));
+        }
+    }
 }
