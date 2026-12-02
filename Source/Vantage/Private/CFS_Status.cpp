@@ -1,3 +1,4 @@
+
 #include "CryptoFinanceSubsystem.h"
 
 // ============================================================
@@ -117,7 +118,61 @@ void UCryptoFinanceSubsystem::GetOrderedAssetStatuses(
         {
             FCryptoAssetStatus PlaceholderStatus;
 
-            PlaceholderStatus.Status = ECryptoAssetStatus::NoData;
+            PlaceholderStatus.Status =
+                ECryptoAssetStatus::NoData;
+
+            PlaceholderStatus.Reason =
+                TEXT("Estado todavía no disponible.");
+
+            PlaceholderStatus.bMarketAvailable = false;
+            PlaceholderStatus.bHasValidData = false;
+
+            OutStatuses.Add(MoveTemp(PlaceholderStatus));
+        }
+    }
+}
+
+
+/**
+ * GetOrderedTargetAssetsWithStatuses
+ *
+ * Devuelve los datos financieros y sus estados
+ * respetando el orden del catálogo.
+ *
+ * Ambos arrays se construyen bajo el mismo bloqueo.
+ */
+void UCryptoFinanceSubsystem::GetOrderedTargetAssetsWithStatuses(
+    TArray<FCryptoAssetData>& OutOrderedAssets,
+    TArray<FCryptoAssetStatus>& OutStatuses)
+{
+    FScopeLock Lock(&Mutex);
+
+    // --------------------------------------------------------
+    // DATOS FINANCIEROS
+    // --------------------------------------------------------
+
+    BuildOrderedSnapshot(OutOrderedAssets, true);
+
+    // --------------------------------------------------------
+    // ESTADOS DEL CATÁLOGO
+    // --------------------------------------------------------
+
+    OutStatuses.Reset();
+    OutStatuses.Reserve(TargetSymbols.Num());
+
+    for (const FString& Symbol : TargetSymbols)
+    {
+        if (const FCryptoAssetStatus* FoundStatus =
+            MarketStatuses.Find(Symbol))
+        {
+            OutStatuses.Add(*FoundStatus);
+        }
+        else
+        {
+            FCryptoAssetStatus PlaceholderStatus;
+
+            PlaceholderStatus.Status =
+                ECryptoAssetStatus::NoData;
 
             PlaceholderStatus.Reason =
                 TEXT("Estado todavía no disponible.");

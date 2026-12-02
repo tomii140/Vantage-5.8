@@ -105,6 +105,15 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Vantage|Crypto|Status")
     void GetOrderedAssetStatuses(TArray<FCryptoAssetStatus>& OutStatuses);
+    
+    UFUNCTION(BlueprintCallable, Category = "Vantage|Crypto|Status")
+    void GetOrderedTargetAssetsWithStatuses(
+        TArray<FCryptoAssetData>& OutOrderedAssets,
+        TArray<FCryptoAssetStatus>& OutStatuses
+
+  
+    );
+   
 
 private:
 

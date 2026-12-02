@@ -16,14 +16,13 @@ class UTexture2D;
  *
  * RESPONSABILIDADES:
  * - Mantener los datos financieros asignados al slot.
+ * - Mantener el estado real del mercado.
  * - Recibir la KEY identificadora del activo.
- * - Recibir la textura correspondiente a la criptomoneda.
- * - Crear una instancia dinámica e independiente del material.
- * - Aplicar o limpiar la textura del plano 3D.
- * - Notificar a Blueprint cuando cambian los datos y la KEY.
+ * - Recibir la textura correspondiente.
+ * - Administrar su material dinámico.
+ * - Notificar a Blueprint cuando cambia la información.
  *
- * El Actor no consulta Binance ni accede directamente al Subsystem.
- * Recibe los datos desde ACryptoTerminalActor.
+ * No consulta Binance ni accede directamente al Subsystem.
  */
 UCLASS(Blueprintable)
 class VANTAGE_API ACryptoSlotActor : public AActor
@@ -34,22 +33,27 @@ public:
 
     ACryptoSlotActor();
 
-    /**
-     * Inicializa o actualiza el contenido del slot.
-     *
-     * @param AssetData Datos financieros originales del activo.
-     * @param IconTexture Textura correspondiente a la criptomoneda.
-     * @param AssetKey Abreviación identificadora, por ejemplo BTC.
-     */
+    // ========================================================
+    // INICIALIZACIÓN DEL SLOT
+    // ========================================================
+
     UFUNCTION(BlueprintCallable, Category = "Vantage|Slot")
     virtual void InitSlot(
         const FCryptoAssetData& AssetData,
+        const FCryptoAssetStatus& AssetStatus,
         UTexture2D* IconTexture,
         const FString& AssetKey
     );
 
+    // ========================================================
+    // CONSULTAS PÚBLICAS
+    // ========================================================
+
     UFUNCTION(BlueprintPure, Category = "Vantage|Slot")
     FCryptoAssetData GetCurrentAssetData() const;
+
+    UFUNCTION(BlueprintPure, Category = "Vantage|Slot")
+    FCryptoAssetStatus GetCurrentAssetStatus() const;
 
     UFUNCTION(BlueprintPure, Category = "Vantage|Slot")
     FString GetCurrentAssetKey() const;
@@ -75,14 +79,9 @@ protected:
     // CONFIGURACIÓN DEL MATERIAL
     // ========================================================
 
-    /**
-     * Debe coincidir exactamente con el parámetro Texture Sample
-     * Parameter2D del material asignado al IconPlaneComponent.
-     */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Vantage|Materials")
     FName TextureParameterName = FName("IconTexture");
 
-    /** Índice del material que recibirá la instancia dinámica. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
         Category = "Vantage|Materials", meta = (ClampMin = "0"))
     int32 IconMaterialIndex = 0;
@@ -92,18 +91,22 @@ protected:
     // ========================================================
 
     /**
-     * Notifica a Blueprint que el slot recibió información nueva.
+     * Entrega a Blueprint toda la información necesaria
+     * para actualizar la presentación del activo.
      *
-     * AssetData conserva el símbolo del mercado, por ejemplo BTCUSDT.
-     * AssetKey contiene la abreviación visual, por ejemplo BTC.
+     * AssetData:
+     * Datos financieros.
      *
-     * Blueprint puede utilizar ambos parámetros para actualizar:
-     * - WBP_CryptoSlot.
-     * - WBP_CryptoKey.
+     * AssetStatus:
+     * ACTIVE, SIN-DATA o INACTIVO.
+     *
+     * AssetKey:
+     * Identificador visual, por ejemplo BTC.
      */
     UFUNCTION(BlueprintImplementableEvent, Category = "Vantage|Slot|Events")
     void BP_OnSlotDataUpdated(
         const FCryptoAssetData& AssetData,
+        const FCryptoAssetStatus& AssetStatus,
         const FString& AssetKey
     );
 
@@ -120,34 +123,28 @@ private:
     FCryptoAssetData CurrentAssetData;
 
     UPROPERTY(Transient)
+    FCryptoAssetStatus CurrentAssetStatus;
+
+    UPROPERTY(Transient)
     FString CurrentAssetKey;
 
     UPROPERTY(Transient)
     TObjectPtr<UTexture2D> CurrentIconTexture;
 
-    /** Última textura aplicada al parámetro dinámico. */
     UPROPERTY(Transient)
     TObjectPtr<UTexture2D> LastAppliedIconTexture;
 
-    /** Último símbolo para el que se informó que faltaba textura. */
     FString LastMissingTextureSymbol;
 
-    /** Evita repetir el diagnóstico de ausencia de material. */
     bool bHasLoggedMaterialFailure = false;
 
-    /** Indica si el slot ya recibió una inicialización. */
     bool bHasInitializedData = false;
 
     // ========================================================
     // FUNCIONES INTERNAS
     // ========================================================
 
-    /** Crea una instancia dinámica si todavía no existe. */
     void CreateDynamicIconMaterial();
 
-    /**
-     * Aplica la textura actual.
-     * Si es nullptr, limpia el parámetro para evitar logos anteriores.
-     */
     void ApplyIconTexture();
 };

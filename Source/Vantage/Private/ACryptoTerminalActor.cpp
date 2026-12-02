@@ -811,156 +811,234 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
  * de página. No contiene diagnósticos detallados por slot para evitar
  * saturar el Output Log.
  */
-void ACryptoTerminalActor::UpdateVisibleSlots()
-{
-    if (!IsValid(FinanceSubsystem))
-    {
-        FinanceSubsystem = ResolveFinanceSubsystem();
-    }
+ // ============================================================
+ // ACTUALIZACIÓN DE SLOTS
+ // ============================================================
 
-    if (!IsValid(FinanceSubsystem))
-    {
-        UE_LOG(
-            LogTemp,
-            Error,
-            TEXT("[Vantage][Terminal] UpdateVisibleSlots: FinanceSubsystem inválido.")
-        );
+ /**
+  * Obtiene una snapshot conjunta del Subsystem y actualiza
+  * los slots visibles.
+  *
+  * Cada slot recibe:
+  * - FCryptoAssetData.
+  * - FCryptoAssetStatus.
+  * - IconTexture.
+  * - AssetKey.
+  */
+  void ACryptoTerminalActor::UpdateVisibleSlots()
+  {
+      // --------------------------------------------------------
+      // 1. VALIDAR SUBSYSTEM
+      // --------------------------------------------------------
 
-        OnTerminalNavigationUpdated.Broadcast();
+      if (!IsValid(FinanceSubsystem))
+      {
+          FinanceSubsystem = ResolveFinanceSubsystem();
+      }
 
-        return;
-    }
+      if (!IsValid(FinanceSubsystem))
+      {
+          UE_LOG(
+              LogTemp,
+              Error,
+              TEXT("[Vantage][Terminal] UpdateVisibleSlots: FinanceSubsystem invalido.")
+          );
 
-    if (SpawnedSlots.IsEmpty())
-    {
-        UE_LOG(
-            LogTemp,
-            Warning,
-            TEXT("[Vantage][Terminal] UpdateVisibleSlots: no hay slots creados.")
-        );
+          OnTerminalNavigationUpdated.Broadcast();
 
-        OnTerminalNavigationUpdated.Broadcast();
+          return;
+      }
 
-        return;
-    }
+      // --------------------------------------------------------
+      // 2. VALIDAR SLOTS
+      // --------------------------------------------------------
 
-    TArray<FCryptoAssetData> OrderedAssets;
+      if (SpawnedSlots.IsEmpty())
+      {
+          UE_LOG(
+              LogTemp,
+              Warning,
+              TEXT("[Vantage][Terminal] UpdateVisibleSlots: no hay slots creados.")
+          );
 
-    FinanceSubsystem->GetOrderedTargetAssets(OrderedAssets);
+          OnTerminalNavigationUpdated.Broadcast();
 
-    if (OrderedAssets.IsEmpty())
-    {
-        GlobalScrollOffset = 0;
+          return;
+      }
 
-        OnTerminalNavigationUpdated.Broadcast();
+      // --------------------------------------------------------
+      // 3. OBTENER SNAPSHOT CONJUNTA
+      // --------------------------------------------------------
 
-        return;
-    }
+      TArray<FCryptoAssetData> OrderedAssets;
+      TArray<FCryptoAssetStatus> OrderedStatuses;
 
-    // Validar y alinear el desplazamiento.
-    ClampScrollOffset(OrderedAssets.Num());
+      FinanceSubsystem->GetOrderedTargetAssetsWithStatuses(
+          OrderedAssets,
+          OrderedStatuses
+      );
 
-    // --------------------------------------------------------
-    // ACTUALIZAR CADA SLOT VISIBLE
-    // --------------------------------------------------------
+      if (OrderedAssets.IsEmpty())
+      {
+          GlobalScrollOffset = 0;
 
-    for (int32 SlotIndex = 0; SlotIndex < SpawnedSlots.Num(); ++SlotIndex)
-    {
-        ACryptoSlotActor* Slot = SpawnedSlots[SlotIndex];
+          OnTerminalNavigationUpdated.Broadcast();
 
-        if (!IsValid(Slot))
-        {
-            continue;
-        }
+          return;
+      }
 
-        const int32 AssetIndex = GlobalScrollOffset + SlotIndex;
+      // --------------------------------------------------------
+      // 4. VALIDAR DESPLAZAMIENTO
+      // --------------------------------------------------------
 
-        // ----------------------------------------------------
-        // NO HAY MÁS ACTIVOS PARA ESTA POSICIÓN
-        // ----------------------------------------------------
+      ClampScrollOffset(OrderedAssets.Num());
 
-        if (!OrderedAssets.IsValidIndex(AssetIndex))
-        {
-            FCryptoAssetData EmptyAsset;
+      // --------------------------------------------------------
+      // 5. ACTUALIZAR SLOTS VISIBLES
+      // --------------------------------------------------------
 
-            Slot->InitSlot(
-                EmptyAsset,
-                nullptr,
-                FString()
-            );
+      for (int32 SlotIndex = 0;
+          SlotIndex < SpawnedSlots.Num();
+          ++SlotIndex)
+      {
+          ACryptoSlotActor* Slot = SpawnedSlots[SlotIndex];
 
-            Slot->SetActorHiddenInGame(true);
-            Slot->SetActorEnableCollision(false);
+          if (!IsValid(Slot))
+          {
+              continue;
+          }
 
-            continue;
-        }
+          const int32 AssetIndex =
+              GlobalScrollOffset + SlotIndex;
 
-        // ----------------------------------------------------
-        // OBTENER DATOS DEL ACTIVO
-        // ----------------------------------------------------
+          // ----------------------------------------------------
+          // SLOT SIN ACTIVO ASIGNADO
+          // ----------------------------------------------------
 
-        const FCryptoAssetData& AssetData = OrderedAssets[AssetIndex];
+          if (!OrderedAssets.IsValidIndex(AssetIndex))
+          {
+              FCryptoAssetData EmptyAsset;
 
-        // ----------------------------------------------------
-        // RESOLVER KEY Y TEXTURA
-        // ----------------------------------------------------
+              FCryptoAssetStatus EmptyStatus;
 
-        FString AssetKey;
-        UTexture2D* IconTexture = nullptr;
+              EmptyStatus.Status =
+                  ECryptoAssetStatus::NoData;
 
-        const bool bFoundPresentation = ResolveAssetPresentation(
-            AssetData.Symbol,
-            AssetKey,
-            IconTexture
-        );
+              EmptyStatus.Reason =
+                  TEXT("Slot sin activo asignado.");
 
-        /*
-         * La KEY y la textura son dos resultados independientes.
-         *
-         * Si existe una KEY pero la textura es nullptr, el slot
-         * recibe igualmente la KEY y limpia el logo anterior.
-         */
-        if (!bFoundPresentation && !AssetData.Symbol.IsEmpty())
-        {
-            // El detalle de los símbolos sin presentación se registra
-            // desde el temporizador periódico, no en cada actualización.
-        }
+              EmptyStatus.bMarketAvailable = false;
+              EmptyStatus.bHasValidData = false;
 
-        // ----------------------------------------------------
-        // ACTUALIZAR DATOS, KEY Y TEXTURA
-        // ----------------------------------------------------
+              Slot->InitSlot(
+                  EmptyAsset,
+                  EmptyStatus,
+                  nullptr,
+                  FString()
+              );
 
-        Slot->SetActorHiddenInGame(false);
-        Slot->SetActorEnableCollision(true);
+              Slot->SetActorHiddenInGame(true);
+              Slot->SetActorEnableCollision(false);
 
-        Slot->InitSlot(
-            AssetData,
-            IconTexture,
-            AssetKey
-        );
+              continue;
+          }
 
-        // ----------------------------------------------------
-        // ACTUALIZAR POSICIÓN
-        // ----------------------------------------------------
+          // ----------------------------------------------------
+          // OBTENER DATOS FINANCIEROS
+          // ----------------------------------------------------
 
-        Slot->SetActorRelativeLocation(
-            CalculateSlotPosition(
-                SlotIndex,
-                SpawnedSlots.Num()
-            )
-        );
+          const FCryptoAssetData& AssetData =
+              OrderedAssets[AssetIndex];
 
-        Slot->SetActorRelativeRotation(FRotator::ZeroRotator);
-    }
+          // ----------------------------------------------------
+          // OBTENER ESTADO DEL MERCADO
+          // ----------------------------------------------------
 
-    LastAppliedScrollOffset = GlobalScrollOffset;
+          FCryptoAssetStatus AssetStatus;
 
-    // --------------------------------------------------------
-    // NOTIFICAR CAMBIO DEL ESTADO DE NAVEGACIÓN
-    // --------------------------------------------------------
+          if (OrderedStatuses.IsValidIndex(AssetIndex))
+          {
+              AssetStatus = OrderedStatuses[AssetIndex];
+          }
+          else
+          {
+              // Protección ante cualquier inconsistencia.
+              AssetStatus.Status =
+                  ECryptoAssetStatus::NoData;
 
-    OnTerminalNavigationUpdated.Broadcast();
-}
+              AssetStatus.Reason =
+                  TEXT("No se pudo obtener el estado del activo.");
+
+              AssetStatus.bMarketAvailable = false;
+              AssetStatus.bHasValidData = false;
+
+              UE_LOG(
+                  LogTemp,
+                  Error,
+                  TEXT(
+                      "[Vantage][Terminal] Estado faltante. "
+                      "Indice: %d | Simbolo: %s"
+                  ),
+                  AssetIndex,
+                  *AssetData.Symbol
+              );
+          }
+
+          // ----------------------------------------------------
+          // RESOLVER KEY Y TEXTURA
+          // ----------------------------------------------------
+
+          FString AssetKey;
+          UTexture2D* IconTexture = nullptr;
+
+          ResolveAssetPresentation(
+              AssetData.Symbol,
+              AssetKey,
+              IconTexture
+          );
+
+          // ----------------------------------------------------
+          // ACTUALIZAR ACTOR
+          // ----------------------------------------------------
+
+          Slot->SetActorHiddenInGame(false);
+          Slot->SetActorEnableCollision(true);
+
+          Slot->InitSlot(
+              AssetData,
+              AssetStatus,
+              IconTexture,
+              AssetKey
+          );
+
+          // ----------------------------------------------------
+          // ACTUALIZAR POSICIÓN
+          // ----------------------------------------------------
+
+          Slot->SetActorRelativeLocation(
+              CalculateSlotPosition(
+                  SlotIndex,
+                  SpawnedSlots.Num()
+              )
+          );
+
+          Slot->SetActorRelativeRotation(
+              FRotator::ZeroRotator
+          );
+      }
+
+      // --------------------------------------------------------
+      // 6. GUARDAR DESPLAZAMIENTO APLICADO
+      // --------------------------------------------------------
+
+      LastAppliedScrollOffset = GlobalScrollOffset;
+
+      // --------------------------------------------------------
+      // 7. NOTIFICAR NAVEGACIÓN
+      // --------------------------------------------------------
+
+      OnTerminalNavigationUpdated.Broadcast();
+  }
 
 
 // ============================================================

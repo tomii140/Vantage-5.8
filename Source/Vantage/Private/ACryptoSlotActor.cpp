@@ -125,50 +125,41 @@ void ACryptoSlotActor::BeginPlay()
  */
 void ACryptoSlotActor::InitSlot(
     const FCryptoAssetData& AssetData,
+    const FCryptoAssetStatus& AssetStatus,
     UTexture2D* IconTexture,
     const FString& AssetKey
 )
 {
     // --------------------------------------------------------
-    // 1. GUARDAR LOS DATOS
+    // 1. GUARDAR INFORMACIÓN FINANCIERA Y ESTADO
     // --------------------------------------------------------
 
     CurrentAssetData = AssetData;
+    CurrentAssetStatus = AssetStatus;
     CurrentAssetKey = AssetKey;
     CurrentIconTexture = IconTexture;
 
     bHasInitializedData = true;
 
     // --------------------------------------------------------
-    // 2. VALIDAR Y CREAR EL MATERIAL DINÁMICO
+    // 2. CREAR O VALIDAR MATERIAL DINÁMICO
     // --------------------------------------------------------
 
-    /*
-     * Si BeginPlay ya ocurrió, normalmente el material existe.
-     *
-     * Si todavía no ocurrió, intentamos crearlo cuando el
-     * componente y su material ya estén disponibles.
-     */
     CreateDynamicIconMaterial();
 
     // --------------------------------------------------------
-    // 3. APLICAR O LIMPIAR EL LOGO
+    // 3. APLICAR O LIMPIAR LOGO
     // --------------------------------------------------------
 
     ApplyIconTexture();
 
     // --------------------------------------------------------
-    // 4. ACTUALIZAR BLUEPRINT
+    // 4. NOTIFICAR A BLUEPRINT
     // --------------------------------------------------------
 
-    /*
-     * Se notifican los dos valores en el mismo evento.
-     *
-     * AssetData actualiza WBP_CryptoSlot.
-     * AssetKey actualiza WBP_CryptoKey.
-     */
     BP_OnSlotDataUpdated(
         CurrentAssetData,
+        CurrentAssetStatus,
         CurrentAssetKey
     );
 }
@@ -182,6 +173,11 @@ void ACryptoSlotActor::InitSlot(
 FCryptoAssetData ACryptoSlotActor::GetCurrentAssetData() const
 {
     return CurrentAssetData;
+}
+
+FCryptoAssetStatus ACryptoSlotActor::GetCurrentAssetStatus() const
+{
+    return CurrentAssetStatus;
 }
 
 
