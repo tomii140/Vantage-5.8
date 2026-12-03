@@ -1,8 +1,7 @@
-
 #include "CryptoFinanceSubsystem.h"
 
 // ============================================================
-// CONSULTAS PÚBLICAS
+// CONSULTAS PÃšBLICAS
 // ============================================================
 
 /**
@@ -38,7 +37,7 @@ bool UCryptoFinanceSubsystem::GetAssetData(
 /**
  * GetAllAssets
  *
- * Devuelve únicamente activos con datos recibidos.
+ * Devuelve Ãºnicamente activos con datos recibidos.
  */
 void UCryptoFinanceSubsystem::GetAllAssets(
     TArray<FCryptoAssetData>& OutAssets)
@@ -52,7 +51,7 @@ void UCryptoFinanceSubsystem::GetAllAssets(
 /**
  * GetOrderedTargetAssets
  *
- * Devuelve el catálogo completo.
+ * Devuelve el catÃ¡logo completo.
  * Los activos sin datos se representan mediante placeholders.
  */
 void UCryptoFinanceSubsystem::GetOrderedTargetAssets(
@@ -67,7 +66,7 @@ void UCryptoFinanceSubsystem::GetOrderedTargetAssets(
 /**
  * GetAssetStatus
  *
- * Obtiene el estado individual de un símbolo.
+ * Obtiene el estado individual de un sÃ­mbolo.
  */
 bool UCryptoFinanceSubsystem::GetAssetStatus(
     const FString& Symbol,
@@ -97,7 +96,7 @@ bool UCryptoFinanceSubsystem::GetAssetStatus(
 /**
  * GetOrderedAssetStatuses
  *
- * Devuelve los estados en el mismo orden del catálogo visual.
+ * Devuelve los estados en el mismo orden del catÃ¡logo visual.
  */
 void UCryptoFinanceSubsystem::GetOrderedAssetStatuses(
     TArray<FCryptoAssetStatus>& OutStatuses)
@@ -118,28 +117,24 @@ void UCryptoFinanceSubsystem::GetOrderedAssetStatuses(
         {
             FCryptoAssetStatus PlaceholderStatus;
 
-            PlaceholderStatus.Status =
-                ECryptoAssetStatus::NoData;
+            PlaceholderStatus.Status = ECryptoAssetStatus::NoData;
 
             PlaceholderStatus.Reason =
-                TEXT("Estado todavía no disponible.");
+                TEXT("Estado todavÃ­a no disponible.");
 
             PlaceholderStatus.bMarketAvailable = false;
-            PlaceholderStatus.bHasValidData = false;
+            PlaceholderStatus.bHasValidStatus = false;
 
             OutStatuses.Add(MoveTemp(PlaceholderStatus));
         }
     }
 }
 
-
 /**
  * GetOrderedTargetAssetsWithStatuses
  *
- * Devuelve los datos financieros y sus estados
- * respetando el orden del catálogo.
- *
- * Ambos arrays se construyen bajo el mismo bloqueo.
+ * Devuelve los datos financieros y los estados de mercado en dos
+ * arrays paralelos, respetando exactamente el orden de TargetSymbols.
  */
 void UCryptoFinanceSubsystem::GetOrderedTargetAssetsWithStatuses(
     TArray<FCryptoAssetData>& OutOrderedAssets,
@@ -147,38 +142,26 @@ void UCryptoFinanceSubsystem::GetOrderedTargetAssetsWithStatuses(
 {
     FScopeLock Lock(&Mutex);
 
-    // --------------------------------------------------------
-    // DATOS FINANCIEROS
-    // --------------------------------------------------------
-
     BuildOrderedSnapshot(OutOrderedAssets, true);
-
-    // --------------------------------------------------------
-    // ESTADOS DEL CATÁLOGO
-    // --------------------------------------------------------
 
     OutStatuses.Reset();
     OutStatuses.Reserve(TargetSymbols.Num());
 
     for (const FString& Symbol : TargetSymbols)
     {
-        if (const FCryptoAssetStatus* FoundStatus =
-            MarketStatuses.Find(Symbol))
+        if (const FCryptoAssetStatus* Found = MarketStatuses.Find(Symbol))
         {
-            OutStatuses.Add(*FoundStatus);
+            OutStatuses.Add(*Found);
         }
         else
         {
             FCryptoAssetStatus PlaceholderStatus;
 
-            PlaceholderStatus.Status =
-                ECryptoAssetStatus::NoData;
-
+            PlaceholderStatus.Status = ECryptoAssetStatus::NoData;
             PlaceholderStatus.Reason =
-                TEXT("Estado todavía no disponible.");
-
+                TEXT("Estado todavÃ­a no disponible.");
             PlaceholderStatus.bMarketAvailable = false;
-            PlaceholderStatus.bHasValidData = false;
+            PlaceholderStatus.bHasValidStatus = false;
 
             OutStatuses.Add(MoveTemp(PlaceholderStatus));
         }

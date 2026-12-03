@@ -1,4 +1,4 @@
-﻿#include "CryptoFinanceSubsystem.h"
+#include "CryptoFinanceSubsystem.h"
 
 // ------------------------------------------------------------
 // MÓDULOS Y DEPENDENCIAS
@@ -297,7 +297,7 @@ void UCryptoFinanceSubsystem::HandleExchangeInfoResponse(
                         TEXT("No se pudo verificar el mercado en Binance. Reintentando.");
 
                     Status.bMarketAvailable = false;
-                    Status.bHasValidData = false;
+                    Status.bHasValidStatus = false;
                 }
             }
 
@@ -493,6 +493,7 @@ void UCryptoFinanceSubsystem::ApplyExchangeInfo(
     for (const FString& Symbol : TargetSymbols)
     {
         FCryptoAssetStatus NewStatus;
+        NewStatus.bHasValidStatus = true;
 
         const TSharedPtr<FJsonObject>* FoundMarket =
             BinanceMarkets.Find(Symbol);
@@ -505,7 +506,7 @@ void UCryptoFinanceSubsystem::ApplyExchangeInfo(
                 TEXT("Binance no reconoce este par de trading Spot.");
 
             NewStatus.bMarketAvailable = false;
-            NewStatus.bHasValidData = false;
+            NewStatus.bHasValidStatus = true;
 
             ++InactiveCount;
         }
@@ -529,13 +530,13 @@ void UCryptoFinanceSubsystem::ApplyExchangeInfo(
                 bHasSpotPermission &&
                 bSpotTradingAllowed)
             {
-                NewStatus.Status = ECryptoAssetStatus::NoData;
+                NewStatus.Status = ECryptoAssetStatus::Active;
 
                 NewStatus.Reason =
-                    TEXT("Mercado Spot activo. Esperando datos de Binance.");
+                    TEXT("Mercado Spot activo y habilitado para trading.");
 
                 NewStatus.bMarketAvailable = true;
-                NewStatus.bHasValidData = false;
+                NewStatus.bHasValidStatus = true;
 
                 NewAllowedSymbols.Add(Symbol);
 
@@ -559,7 +560,7 @@ void UCryptoFinanceSubsystem::ApplyExchangeInfo(
                 }
 
                 NewStatus.bMarketAvailable = false;
-                NewStatus.bHasValidData = false;
+                NewStatus.bHasValidStatus = true;
 
                 ++InactiveCount;
             }
@@ -603,59 +604,29 @@ void UCryptoFinanceSubsystem::ApplyExchangeInfo(
                 continue;
             }
 
-            /*
-             * Si el mercado sigue permitido y ya teníamos datos
-             * válidos, conservarlos durante una revalidación normal.
-             */
-            if (NewAllowedSymbols.Contains(Symbol) &&
-                AllowedSymbols.Contains(Symbol))
+            // Si el mercado dejó de estar permitido, limpiar sus datos.
+            // Si continúa permitido, conservar AssetCache durante una
+            // revalidación normal de exchangeInfo.
+            if (!NewAllowedSymbols.Contains(Symbol))
             {
-                FCryptoAssetStatus* PreviousStatus =
-                    MarketStatuses.Find(Symbol);
-
-                FCryptoAssetData* PreviousData =
-                    AssetCache.Find(Symbol);
-
-                if (PreviousStatus &&
-                    PreviousData &&
-                    PreviousStatus->bHasValidData)
-                {
-                    *NewStatus = *PreviousStatus;
-                }
-            }
-            else
-            {
-                // Si el mercado dejó de estar permitido, limpiar su caché.
                 AssetCache.Remove(Symbol);
             }
 
+            // El estado se calcula exclusivamente desde exchangeInfo.
             MarketStatuses.Add(Symbol, *NewStatus);
         }
 
         // Reemplazar el conjunto de mercados permitidos.
         AllowedSymbols = NewAllowedSymbols;
 
-        // Si cambió la lista de suscripciones, los datos anteriores
-        // ya no deben mostrarse como datos actuales.
+        // Si cambió la lista de suscripciones, invalidar únicamente
+        // los datos financieros anteriores. El estado de mercado
+        // permanece determinado por exchangeInfo.
         if (bAllowedSetChanged)
         {
             for (const FString& Symbol : AllowedSymbols)
             {
                 AssetCache.Remove(Symbol);
-
-                FCryptoAssetStatus* Status =
-                    MarketStatuses.Find(Symbol);
-
-                if (Status)
-                {
-                    Status->Status = ECryptoAssetStatus::NoData;
-
-                    Status->Reason =
-                        TEXT("Suscripciones actualizadas. Esperando nuevos datos de Binance.");
-
-                    Status->bMarketAvailable = true;
-                    Status->bHasValidData = false;
-                }
             }
         }
 
@@ -710,7 +681,7 @@ void UCryptoFinanceSubsystem::ApplyExchangeInfo(
     UE_LOG(
         LogTemp,
         Log,
-        TEXT("[Vantage] exchangeInfo validado. Activos: %d | Inactivos: %d | Catálogo: %d | Cambió suscripción: %s"),
+        TEXT("[Vantage] exchangeInfo validado. Activos: %d | Inactivos: %d | Catalogo: %d | Cambio suscripcion: %s"),
         ActiveCount,
         InactiveCount,
         TargetSymbols.Num(),
@@ -768,8 +739,8 @@ bool UCryptoFinanceSubsystem::HandleExchangeInfoRetry(float DeltaTime)
 /**
  * MarkAllowedMarketsAsNoData
  *
- * Una caída de WebSocket no significa que un mercado esté deslistado.
- * Por eso se conserva bMarketAvailable y se cambia el estado a NoData.
+ * Una caída de WebSocket no invalida el estado de mercado confirmado
+ * por exchangeInfo. Solo elimina los datos financieros obsoletos.
  */
 void UCryptoFinanceSubsystem::MarkAllowedMarketsAsNoData(
     const FString& Reason)
@@ -777,25 +748,20 @@ void UCryptoFinanceSubsystem::MarkAllowedMarketsAsNoData(
     {
         FScopeLock Lock(&Mutex);
 
+        // Una desconexión no invalida la verificación de exchangeInfo.
+        // Solo limpiamos los datos financieros que ya quedaron obsoletos.
         for (const FString& Symbol : AllowedSymbols)
         {
-            FCryptoAssetStatus* Status = MarketStatuses.Find(Symbol);
-
-            if (!Status)
-            {
-                continue;
-            }
-
-            Status->Status = ECryptoAssetStatus::NoData;
-            Status->Reason = Reason;
-
-            Status->bMarketAvailable = true;
-            Status->bHasValidData = false;
-
-            // Elimina datos viejos para no mostrarlos como actuales.
             AssetCache.Remove(Symbol);
         }
     }
+
+    UE_LOG(
+        LogTemp,
+        Warning,
+        TEXT("[Vantage] Datos financieros invalidados: %s"),
+        *Reason
+    );
 
     NotifyDataChanged();
 }

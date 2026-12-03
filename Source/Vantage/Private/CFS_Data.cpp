@@ -1,7 +1,7 @@
 #include "CryptoFinanceSubsystem.h"
 
 // ------------------------------------------------------------
-// M”DULOS Y DEPENDENCIAS
+// M√ìDULOS Y DEPENDENCIAS
 // ------------------------------------------------------------
 
 #include "Containers/Ticker.h"
@@ -18,10 +18,10 @@
  *
  * Convierte un FString a double y verifica que:
  *
- * - La cadena no estÈ vacÌa.
- * - La conversiÛn haya comenzado correctamente.
+ * - La cadena no est√© vac√≠a.
+ * - La conversi√≥n haya comenzado correctamente.
  * - Toda la cadena haya sido procesada.
- * - El resultado sea un n˙mero finito.
+ * - El resultado sea un n√∫mero finito.
  *
  * Evita aceptar conversiones parciales como:
  * "123.45ABC" -> 123.45
@@ -37,13 +37,13 @@ static bool TryParseStrictDouble(const FString& Input, double& OutValue)
 
     TCHAR* EndPointer = nullptr;
 
-    // ConversiÛn numÈrica mediante la funciÛn est·ndar de C.
+    // Conversi√≥n num√©rica mediante la funci√≥n est√°ndar de C.
     const double ParsedValue = std::wcstod(
         *Trimmed,
         &EndPointer
     );
 
-    // Comprobar que se haya convertido al menos un car·cter.
+    // Comprobar que se haya convertido al menos un car√°cter.
     if (EndPointer == *Trimmed)
     {
         return false;
@@ -72,7 +72,7 @@ static bool TryParseStrictDouble(const FString& Input, double& OutValue)
 /**
  * ProcessWebSocketMessage
  *
- * Binance Combined Streams envÌa un objeto envoltorio:
+ * Binance Combined Streams env√≠a un objeto envoltorio:
  *
  * {
  *     "stream": "btcusdt@miniTicker",
@@ -106,7 +106,7 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
         UE_LOG(
             LogTemp,
             Warning,
-            TEXT("[Vantage] Mensaje Combined Stream con JSON inv·lido.")
+            TEXT("[Vantage] Mensaje Combined Stream con JSON inv√°lido.")
         );
 
         return;
@@ -134,7 +134,7 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
     const TSharedPtr<FJsonObject> DataObject = *DataObjectPointer;
 
     // --------------------------------------------------------
-    // 3. EXTRAER Y NORMALIZAR EL SÕMBOLO
+    // 3. EXTRAER Y NORMALIZAR EL S√çMBOLO
     // --------------------------------------------------------
 
     FString Symbol;
@@ -235,7 +235,7 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
         UE_LOG(
             LogTemp,
             Warning,
-            TEXT("[Vantage] Datos numÈricos inv·lidos para %s. c=%s o=%s h=%s l=%s v=%s"),
+            TEXT("[Vantage] Datos num√©ricos inv√°lidos para %s. c=%s o=%s h=%s l=%s v=%s"),
             *Symbol,
             *LastPriceString,
             *OpenPriceString,
@@ -258,6 +258,7 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
     AssetData.HighPrice = HighPrice;
     AssetData.LowPrice = LowPrice;
     AssetData.Volume = Volume;
+    AssetData.bHasValidData = true;
 
     AssetData.PriceChange = LastPrice - OpenPrice;
 
@@ -265,7 +266,7 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
         ((LastPrice - OpenPrice) / OpenPrice) * 100.0;
 
     // --------------------------------------------------------
-    // 8. ACTUALIZAR CACH… Y ESTADO
+    // 8. ACTUALIZAR CACH√â Y ESTADO
     // --------------------------------------------------------
 
     {
@@ -273,32 +274,23 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
 
         /*
          * Volvemos a comprobar el mercado dentro del bloqueo.
-         * AsÌ evitamos insertar datos si cambiÛ la disponibilidad.
+         * As√≠ evitamos insertar datos si cambi√≥ la disponibilidad.
          */
         if (!AllowedSymbols.Contains(Symbol))
         {
             return;
         }
 
+        // Este m√≥dulo administra exclusivamente datos financieros.
+        // El estado del mercado pertenece al m√≥dulo HTTP/exchangeInfo.
         AssetCache.Add(Symbol, AssetData);
-
-        FCryptoAssetStatus& Status =
-            MarketStatuses.FindOrAdd(Symbol);
-
-        Status.Status = ECryptoAssetStatus::Active;
-
-        Status.Reason =
-            TEXT("Mercado activo. Recibiendo datos v·lidos de Binance.");
-
-        Status.bMarketAvailable = true;
-        Status.bHasValidData = true;
 
         bNewDataReceived = true;
     }
 }
 
 // ============================================================
-// DISTRIBUCI”N PERI”DICA
+// DISTRIBUCI√ìN PERI√ìDICA
 // ============================================================
 
 /**
@@ -330,7 +322,7 @@ void UCryptoFinanceSubsystem::SetupTicker()
 /**
  * HandleTicker
  *
- * Emite una instant·nea completa del cat·logo cuando hay cambios.
+ * Emite una instant√°nea completa del cat√°logo cuando hay cambios.
  * Incluye placeholders para conservar los 25 activos.
  */
 bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)

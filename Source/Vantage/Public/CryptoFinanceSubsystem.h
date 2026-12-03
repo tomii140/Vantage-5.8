@@ -39,6 +39,9 @@ struct FCryptoAssetData
 
     UPROPERTY(BlueprintReadOnly, Category = "Vantage|Crypto")
     double Volume = 0.0;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Vantage|Crypto")// Nos indica si los datos financieros recibidos son válidos.
+    bool bHasValidData = false;
 };
 
 // ------------------------------------------------------------

@@ -139,7 +139,7 @@ void UCryptoFinanceSubsystem::Initialize(
                 TEXT("Esperando validación de disponibilidad en Binance.");
 
             InitialStatus.bMarketAvailable = false;
-            InitialStatus.bHasValidData = false;
+            InitialStatus.bHasValidStatus = false;
 
             MarketStatuses.Add(Symbol, InitialStatus);
         }

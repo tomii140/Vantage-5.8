@@ -37,7 +37,7 @@ struct FCryptoAssetStatus
     UPROPERTY(BlueprintReadOnly, Category = "Vantage|Crypto|Status")
     bool bMarketAvailable = false;
 
-    // Indica si se recibieron datos financieros válidos
+    // Indica si el estado del mercado fue validado correctamente
     UPROPERTY(BlueprintReadOnly, Category = "Vantage|Crypto|Status")
-    bool bHasValidData = false;
+    bool bHasValidStatus = false;
 };

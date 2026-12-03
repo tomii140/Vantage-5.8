@@ -928,7 +928,7 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
                   TEXT("Slot sin activo asignado.");
 
               EmptyStatus.bMarketAvailable = false;
-              EmptyStatus.bHasValidData = false;
+              EmptyStatus.bHasValidStatus = false;
 
               Slot->InitSlot(
                   EmptyAsset,
@@ -970,7 +970,7 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
                   TEXT("No se pudo obtener el estado del activo.");
 
               AssetStatus.bMarketAvailable = false;
-              AssetStatus.bHasValidData = false;
+              AssetStatus.bHasValidStatus = false;
 
               UE_LOG(
                   LogTemp,
