@@ -79,7 +79,8 @@ protected:
     // CONFIGURACIÓN DEL MATERIAL
     // ========================================================
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Vantage|Materials")
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
+        Category = "Vantage|Materials")
     FName TextureParameterName = FName("IconTexture");
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
@@ -87,22 +88,25 @@ protected:
     int32 IconMaterialIndex = 0;
 
     // ========================================================
+    // ESTADO ACTUAL DEL SLOT - INSPECCIÓN EN PLAY
+    // ========================================================
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly,
+        Category = "Vantage|Crypto|Runtime")
+    FCryptoAssetData CurrentAssetData;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly,
+        Category = "Vantage|Crypto|Runtime")
+    FCryptoAssetStatus CurrentAssetStatus;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly,
+        Category = "Vantage|Crypto|Runtime")
+    FString CurrentAssetKey;
+
+    // ========================================================
     // EVENTOS BLUEPRINT
     // ========================================================
 
-    /**
-     * Entrega a Blueprint toda la información necesaria
-     * para actualizar la presentación del activo.
-     *
-     * AssetData:
-     * Datos financieros.
-     *
-     * AssetStatus:
-     * ACTIVE, SIN-DATA o INACTIVO.
-     *
-     * AssetKey:
-     * Identificador visual, por ejemplo BTC.
-     */
     UFUNCTION(BlueprintImplementableEvent, Category = "Vantage|Slot|Events")
     void BP_OnSlotDataUpdated(
         const FCryptoAssetData& AssetData,
@@ -118,15 +122,6 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> DynamicIconMaterial;
-
-    UPROPERTY(Transient)
-    FCryptoAssetData CurrentAssetData;
-
-    UPROPERTY(Transient)
-    FCryptoAssetStatus CurrentAssetStatus;
-
-    UPROPERTY(Transient)
-    FString CurrentAssetKey;
 
     UPROPERTY(Transient)
     TObjectPtr<UTexture2D> CurrentIconTexture;
