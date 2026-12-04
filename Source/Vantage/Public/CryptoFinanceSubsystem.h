@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
@@ -40,18 +39,22 @@ struct FCryptoAssetData
     UPROPERTY(BlueprintReadOnly, Category = "Vantage|Crypto")
     double Volume = 0.0;
 
-    UPROPERTY(BlueprintReadOnly, Category = "Vantage|Crypto")// Nos indica si los datos financieros recibidos son válidos.
+    UPROPERTY(BlueprintReadOnly, Category = "Vantage|Crypto")
     bool bHasValidData = false;
 };
 
 // ------------------------------------------------------------
-// DELEGADO DE ACTUALIZACIÓN FINANCIERA
+// DELEGADOS DE ACTUALIZACIÓN
 // ------------------------------------------------------------
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
     FOnCryptoDataUpdated,
     const TArray<FCryptoAssetData>&,
     UpdatedAssets
+);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(
+    FOnCryptoStatusUpdated
 );
 
 // ============================================================
@@ -78,6 +81,9 @@ public:
 
     UPROPERTY(BlueprintAssignable, Category = "Vantage|Crypto")
     FOnCryptoDataUpdated OnCryptoDataUpdated;
+
+    UPROPERTY(BlueprintAssignable, Category = "Vantage|Crypto|Status")
+    FOnCryptoStatusUpdated OnCryptoStatusUpdated;
 
     // --------------------------------------------------------
     // CONFIGURACIÓN DEL CATÁLOGO
@@ -108,15 +114,12 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Vantage|Crypto|Status")
     void GetOrderedAssetStatuses(TArray<FCryptoAssetStatus>& OutStatuses);
-    
+
     UFUNCTION(BlueprintCallable, Category = "Vantage|Crypto|Status")
     void GetOrderedTargetAssetsWithStatuses(
         TArray<FCryptoAssetData>& OutOrderedAssets,
         TArray<FCryptoAssetStatus>& OutStatuses
-
-  
     );
-   
 
 private:
 
@@ -168,7 +171,13 @@ private:
 
     void MarkAllowedMarketsAsNoData(const FString& Reason);
 
+    // ========================================================
+    // NOTIFICACIONES
+    // ========================================================
+
     void NotifyDataChanged();
+
+    void NotifyStatusChanged();
 
     // ========================================================
     // CONEXIÓN WEBSOCKET
@@ -230,7 +239,6 @@ private:
 
     TSharedPtr<IWebSocket> WebSocket;
 
-    // Solicitud HTTP de Binance Exchange Information
     TSharedPtr<IHttpRequest, ESPMode::ThreadSafe> ExchangeInfoRequest;
 
     // ========================================================

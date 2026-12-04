@@ -19,6 +19,12 @@ void UCryptoNavigationWidget::SetTerminalReference(
 {
     TerminalReference = InTerminal;
 
+    if (IsValid(TerminalReference))
+    {
+        bHideInactiveSlots =
+            TerminalReference->GetHideInactiveSlots();
+    }
+
     RefreshNavigationState();
 }
 
@@ -44,6 +50,14 @@ void UCryptoNavigationWidget::NativeConstruct()
         Next_btn->OnClicked.AddUniqueDynamic(
             this,
             &UCryptoNavigationWidget::HandleNextClicked
+        );
+    }
+
+    if (HiddenSlots_btn)
+    {
+        HiddenSlots_btn->OnClicked.AddUniqueDynamic(
+            this,
+            &UCryptoNavigationWidget::HandleHiddenSlots
         );
     }
 
@@ -73,6 +87,14 @@ void UCryptoNavigationWidget::NativeDestruct()
         );
     }
 
+    if (HiddenSlots_btn)
+    {
+        HiddenSlots_btn->OnClicked.RemoveDynamic(
+            this,
+            &UCryptoNavigationWidget::HandleHiddenSlots
+        );
+    }
+
     TerminalReference = nullptr;
 
     Super::NativeDestruct();
@@ -83,11 +105,6 @@ void UCryptoNavigationWidget::NativeDestruct()
 // ACTUALIZACIÓN PÚBLICA
 // ============================================================
 
-/**
- * Punto de entrada público para actualizar la navegación.
- *
- * Lo utiliza ACryptoTerminalActor.
- */
 void UCryptoNavigationWidget::RefreshNavigation()
 {
     RefreshNavigationState();
@@ -100,10 +117,6 @@ void UCryptoNavigationWidget::RefreshNavigation()
 
 void UCryptoNavigationWidget::RefreshNavigationState()
 {
-    // --------------------------------------------------------
-    // VERIFICAR REFERENCIA
-    // --------------------------------------------------------
-
     if (!IsValid(TerminalReference))
     {
         if (Page_txt)
@@ -123,12 +136,13 @@ void UCryptoNavigationWidget::RefreshNavigationState()
             Next_btn->SetIsEnabled(false);
         }
 
+        if (HiddenSlots_btn)
+        {
+            HiddenSlots_btn->SetIsEnabled(false);
+        }
+
         return;
     }
-
-    // --------------------------------------------------------
-    // OBTENER ESTADO DEL TERMINAL
-    // --------------------------------------------------------
 
     const int32 TotalPages = FMath::Max(
         1,
@@ -140,10 +154,6 @@ void UCryptoNavigationWidget::RefreshNavigationState()
         1,
         TotalPages
     );
-
-    // --------------------------------------------------------
-    // ACTUALIZAR CONTADOR
-    // --------------------------------------------------------
 
     if (Page_txt)
     {
@@ -160,26 +170,19 @@ void UCryptoNavigationWidget::RefreshNavigationState()
         Page_txt->SetText(PageText);
     }
 
-    // --------------------------------------------------------
-    // BOTÓN ANTERIOR
-    // --------------------------------------------------------
-
     if (Previous_btn)
     {
-        Previous_btn->SetIsEnabled(
-            CurrentPage > 1
-        );
+        Previous_btn->SetIsEnabled(CurrentPage > 1);
     }
-
-    // --------------------------------------------------------
-    // BOTÓN SIGUIENTE
-    // --------------------------------------------------------
 
     if (Next_btn)
     {
-        Next_btn->SetIsEnabled(
-            CurrentPage < TotalPages
-        );
+        Next_btn->SetIsEnabled(CurrentPage < TotalPages);
+    }
+
+    if (HiddenSlots_btn)
+    {
+        HiddenSlots_btn->SetIsEnabled(true);
     }
 }
 
@@ -213,6 +216,27 @@ void UCryptoNavigationWidget::HandleNextClicked()
     }
 
     TerminalReference->NavigatePage(1);
+
+    RefreshNavigationState();
+}
+
+
+// ============================================================
+// EVENTO: OCULTAR / MOSTRAR INACTIVOS
+// ============================================================
+
+void UCryptoNavigationWidget::HandleHiddenSlots()
+{
+    if (!IsValid(TerminalReference))
+    {
+        return;
+    }
+
+    bHideInactiveSlots = !bHideInactiveSlots;
+
+    TerminalReference->SetHideInactiveSlots(
+        bHideInactiveSlots
+    );
 
     RefreshNavigationState();
 }

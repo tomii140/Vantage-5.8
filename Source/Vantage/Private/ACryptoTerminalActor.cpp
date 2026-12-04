@@ -22,10 +22,6 @@
 // ESTADO ESTÁTICO
 // ============================================================
 
-/*
- * El desplazamiento se comparte entre las instancias del terminal.
- * Se conserva el comportamiento de la implementación anterior.
- */
 int32 ACryptoTerminalActor::GlobalScrollOffset = 0;
 
 
@@ -33,36 +29,15 @@ int32 ACryptoTerminalActor::GlobalScrollOffset = 0;
 // CONSTRUCTOR
 // ============================================================
 
-/**
- * Configura la jerarquía de componentes del terminal.
- *
- * ROOT:
- * - RootComponent.
- *
- * RAMA DE SLOTS:
- * - SlotsRootComponent.
- * - Actores SpawnedSlots adjuntados a este componente.
- *
- * La navegación se administra desde un ACryptoNavigationActor
- * independiente y no forma parte de esta jerarquía.
- */
 ACryptoTerminalActor::ACryptoTerminalActor()
 {
     PrimaryActorTick.bCanEverTick = true;
-
-    // --------------------------------------------------------
-    // 1. CREAR ROOT COMPONENT
-    // --------------------------------------------------------
 
     USceneComponent* SceneRoot = CreateDefaultSubobject<USceneComponent>(
         TEXT("SceneRoot")
     );
 
     RootComponent = SceneRoot;
-
-    // --------------------------------------------------------
-    // 2. CREAR ROOT INDEPENDIENTE PARA LOS SLOTS
-    // --------------------------------------------------------
 
     SlotsRootComponent = CreateDefaultSubobject<USceneComponent>(
         TEXT("SlotsRootComponent")
@@ -72,10 +47,10 @@ ACryptoTerminalActor::ACryptoTerminalActor()
 }
 
 
-/**
- * Aplica la transformación editable del grupo de slots durante
- * la construcción del actor en el editor.
- */
+// ============================================================
+// CONSTRUCCIÓN
+// ============================================================
+
 void ACryptoTerminalActor::OnConstruction(const FTransform& Transform)
 {
     Super::OnConstruction(Transform);
@@ -84,12 +59,6 @@ void ACryptoTerminalActor::OnConstruction(const FTransform& Transform)
 }
 
 
-/**
- * Aplica posición, rotación y escala locales al grupo de slots.
- *
- * Se centraliza la operación para utilizar exactamente la misma
- * configuración tanto en el editor como al iniciar Play.
- */
 void ACryptoTerminalActor::ApplySlotsRootTransform()
 {
     if (!IsValid(SlotsRootComponent))
@@ -107,26 +76,11 @@ void ACryptoTerminalActor::ApplySlotsRootTransform()
 // CICLO DE VIDA
 // ============================================================
 
-/**
- * Obtiene el Subsystem financiero, registra el delegado de datos,
- * crea los slots y activa el diagnóstico periódico.
- *
- * El temporizador de diagnóstico es independiente del flujo financiero:
- * nunca retrasa ni controla la actualización de los precios.
- */
 void ACryptoTerminalActor::BeginPlay()
 {
     Super::BeginPlay();
 
-    // --------------------------------------------------------
-    // 1. APLICAR TRANSFORMACIÓN DE SLOTS
-    // --------------------------------------------------------
-
     ApplySlotsRootTransform();
-
-    // --------------------------------------------------------
-    // 2. OBTENER EL SUBSYSTEM FINANCIERO
-    // --------------------------------------------------------
 
     FinanceSubsystem = ResolveFinanceSubsystem();
 
@@ -139,37 +93,20 @@ void ACryptoTerminalActor::BeginPlay()
         );
 
         OnTerminalNavigationUpdated.Broadcast();
-
         return;
     }
-
-    // --------------------------------------------------------
-    // 3. SUSCRIBIRSE A LAS ACTUALIZACIONES FINANCIERAS
-    // --------------------------------------------------------
 
     FinanceSubsystem->OnCryptoDataUpdated.AddUniqueDynamic(
         this,
         &ACryptoTerminalActor::HandleCryptoDataUpdated
     );
 
-    // --------------------------------------------------------
-    // 4. CREAR LOS SLOTS VISUALES
-    // --------------------------------------------------------
-
     if (bSpawnSlotActors)
     {
         CreateSlotActors();
     }
 
-    // --------------------------------------------------------
-    // 5. APLICAR LA PRIMERA ACTUALIZACIÓN
-    // --------------------------------------------------------
-
     RefreshTerminal();
-
-    // --------------------------------------------------------
-    // 6. INICIAR DIAGNÓSTICO PERIÓDICO
-    // --------------------------------------------------------
 
     StartDiagnosticTimer();
 
@@ -187,26 +124,11 @@ void ACryptoTerminalActor::BeginPlay()
 }
 
 
-/**
- * Desregistra los eventos, detiene el temporizador y destruye
- * los actores de slot administrados por este terminal.
- *
- * El temporizador se limpia antes de liberar las referencias
- * para impedir que intente consultar objetos durante el cierre.
- */
 void ACryptoTerminalActor::EndPlay(
     const EEndPlayReason::Type EndPlayReason
 )
 {
-    // --------------------------------------------------------
-    // 1. DETENER EL TEMPORIZADOR DE DIAGNÓSTICO
-    // --------------------------------------------------------
-
     StopDiagnosticTimer();
-
-    // --------------------------------------------------------
-    // 2. DESREGISTRAR DELEGADO FINANCIERO
-    // --------------------------------------------------------
 
     if (IsValid(FinanceSubsystem))
     {
@@ -215,10 +137,6 @@ void ACryptoTerminalActor::EndPlay(
             &ACryptoTerminalActor::HandleCryptoDataUpdated
         );
     }
-
-    // --------------------------------------------------------
-    // 3. DESTRUIR LOS SLOTS ADMINISTRADOS
-    // --------------------------------------------------------
 
     for (ACryptoSlotActor* Slot : SpawnedSlots)
     {
@@ -229,10 +147,6 @@ void ACryptoTerminalActor::EndPlay(
     }
 
     SpawnedSlots.Empty();
-
-    // --------------------------------------------------------
-    // 4. LIBERAR REFERENCIA FINANCIERA
-    // --------------------------------------------------------
 
     FinanceSubsystem = nullptr;
 
@@ -246,10 +160,6 @@ void ACryptoTerminalActor::EndPlay(
 // OBTENCIÓN DEL SUBSYSTEM
 // ============================================================
 
-/**
- * Centraliza la obtención del Subsystem financiero.
- * Devuelve nullptr cuando no existe un GameInstance válido.
- */
 UCryptoFinanceSubsystem* ACryptoTerminalActor::ResolveFinanceSubsystem()
 {
     UGameInstance* GameInstance = GetGameInstance();
@@ -264,22 +174,86 @@ UCryptoFinanceSubsystem* ACryptoTerminalActor::ResolveFinanceSubsystem()
 
 
 // ============================================================
-// PAGINACIÓN
+// SNAPSHOT FILTRADA: DATA + STATUS
 // ============================================================
 
 /**
- * Modifica el desplazamiento global.
+ * Obtiene los activos y sus estados manteniendo la correspondencia
+ * entre ambos arrays.
  *
- * El límite inferior se valida aquí. El límite superior y la alineación
- * con el inicio de una página se corrigen en ClampScrollOffset.
+ * Si bHideInactiveSlots está activo, excluye únicamente los activos
+ * cuyo estado sea ECryptoAssetStatus::Inactive.
+ *
+ * Los activos sin estado correspondiente no se eliminan:
+ * se conservan con el estado predeterminado NoData.
  */
+void ACryptoTerminalActor::GetFilteredAssetSnapshot(
+    TArray<FCryptoAssetData>& OutAssets,
+    TArray<FCryptoAssetStatus>& OutStatuses
+) const
+{
+    OutAssets.Reset();
+    OutStatuses.Reset();
+
+    if (!IsValid(FinanceSubsystem))
+    {
+        return;
+    }
+
+    TArray<FCryptoAssetData> OrderedAssets;
+    TArray<FCryptoAssetStatus> OrderedStatuses;
+
+    FinanceSubsystem->GetOrderedTargetAssetsWithStatuses(
+        OrderedAssets,
+        OrderedStatuses
+    );
+
+    for (int32 Index = 0; Index < OrderedAssets.Num(); ++Index)
+    {
+        const bool bHasStatus = OrderedStatuses.IsValidIndex(Index);
+
+        const bool bIsInactive =
+            bHasStatus &&
+            OrderedStatuses[Index].Status == ECryptoAssetStatus::Inactive;
+
+        if (bHideInactiveSlots && bIsInactive)
+        {
+            continue;
+        }
+
+        OutAssets.Add(OrderedAssets[Index]);
+
+        if (bHasStatus)
+        {
+            OutStatuses.Add(OrderedStatuses[Index]);
+        }
+        else
+        {
+            FCryptoAssetStatus DefaultStatus;
+
+            DefaultStatus.Status = ECryptoAssetStatus::NoData;
+            DefaultStatus.Reason =
+                TEXT("No se pudo obtener el estado del activo.");
+
+            DefaultStatus.bMarketAvailable = false;
+            DefaultStatus.bHasValidStatus = false;
+
+            OutStatuses.Add(DefaultStatus);
+        }
+    }
+}
+
+
+// ============================================================
+// PAGINACIÓN
+// ============================================================
+
 void ACryptoTerminalActor::SetGlobalScrollOffset(int32 NewOffset)
 {
     GlobalScrollOffset = FMath::Max(0, NewOffset);
 }
 
 
-/** Devuelve el desplazamiento global actual. */
 int32 ACryptoTerminalActor::GetGlobalScrollOffset()
 {
     return GlobalScrollOffset;
@@ -287,9 +261,40 @@ int32 ACryptoTerminalActor::GetGlobalScrollOffset()
 
 
 /**
- * Avanza o retrocede una cantidad determinada de páginas.
+ * Activa o desactiva el filtro de activos INACTIVOS.
  *
- * @param PageDelta Cantidad de páginas que se desea recorrer.
+ * No modifica el catálogo ni el Subsystem financiero.
+ */
+void ACryptoTerminalActor::SetHideInactiveSlots(bool bHide)
+{
+    if (bHideInactiveSlots == bHide)
+    {
+        return;
+    }
+
+    bHideInactiveSlots = bHide;
+
+    // Volver a la primera página al cambiar el filtro.
+    GlobalScrollOffset = 0;
+
+    // Forzar la actualización de los slots.
+    LastAppliedScrollOffset = INDEX_NONE;
+
+    UE_LOG(
+        LogTemp,
+        Log,
+        TEXT(
+            "[Vantage][Filter] Ocultar inactivos: %s"
+        ),
+        bHideInactiveSlots ? TEXT("ACTIVADO") : TEXT("DESACTIVADO")
+    );
+
+    UpdateVisibleSlots();
+}
+
+
+/**
+ * Avanza o retrocede una cantidad determinada de páginas.
  */
 void ACryptoTerminalActor::NavigatePage(int32 PageDelta)
 {
@@ -297,10 +302,6 @@ void ACryptoTerminalActor::NavigatePage(int32 PageDelta)
     {
         return;
     }
-
-    // --------------------------------------------------------
-    // 1. OBTENER EL SUBSYSTEM
-    // --------------------------------------------------------
 
     if (!IsValid(FinanceSubsystem))
     {
@@ -316,28 +317,24 @@ void ACryptoTerminalActor::NavigatePage(int32 PageDelta)
         );
 
         OnTerminalNavigationUpdated.Broadcast();
-
         return;
     }
 
-    // --------------------------------------------------------
-    // 2. OBTENER EL CATÁLOGO ACTUAL
-    // --------------------------------------------------------
-
+    // Obtener catálogo filtrado.
     TArray<FCryptoAssetData> OrderedAssets;
+    TArray<FCryptoAssetStatus> OrderedStatuses;
 
-    FinanceSubsystem->GetOrderedTargetAssets(OrderedAssets);
+    GetFilteredAssetSnapshot(
+        OrderedAssets,
+        OrderedStatuses
+    );
 
     if (OrderedAssets.IsEmpty())
     {
         GlobalScrollOffset = 0;
-        RefreshTerminal();
+        UpdateVisibleSlots();
         return;
     }
-
-    // --------------------------------------------------------
-    // 3. CALCULAR EL TAMAÑO DE CADA PÁGINA
-    // --------------------------------------------------------
 
     const int32 SafeDisplayCount = FMath::Clamp(
         DisplaySlotCount,
@@ -350,19 +347,11 @@ void ACryptoTerminalActor::NavigatePage(int32 PageDelta)
         SafeDisplayCount
     );
 
-    // --------------------------------------------------------
-    // 4. OBTENER LA PÁGINA ACTUAL
-    // --------------------------------------------------------
-
     const int32 CurrentPage = FMath::Clamp(
         GlobalScrollOffset / SafeDisplayCount,
         0,
         TotalPages - 1
     );
-
-    // --------------------------------------------------------
-    // 5. CALCULAR LA NUEVA PÁGINA
-    // --------------------------------------------------------
 
     const int32 NewPage = FMath::Clamp(
         CurrentPage + PageDelta,
@@ -375,10 +364,6 @@ void ACryptoTerminalActor::NavigatePage(int32 PageDelta)
         OnTerminalNavigationUpdated.Broadcast();
         return;
     }
-
-    // --------------------------------------------------------
-    // 6. CONVERTIR LA PÁGINA EN DESPLAZAMIENTO
-    // --------------------------------------------------------
 
     const int32 NewOffset = NewPage * SafeDisplayCount;
 
@@ -397,10 +382,6 @@ void ACryptoTerminalActor::NavigatePage(int32 PageDelta)
         TotalPages,
         NewOffset
     );
-
-    // --------------------------------------------------------
-    // 7. ACTUALIZAR LOS SLOTS
-    // --------------------------------------------------------
 
     RefreshTerminal();
 }
@@ -422,7 +403,7 @@ int32 ACryptoTerminalActor::GetCurrentPageIndex() const
 }
 
 
-/** Calcula la cantidad de páginas necesarias para mostrar el catálogo. */
+/** Calcula la cantidad de páginas usando el catálogo filtrado. */
 int32 ACryptoTerminalActor::GetTotalPageCount()
 {
     if (!IsValid(FinanceSubsystem))
@@ -436,8 +417,12 @@ int32 ACryptoTerminalActor::GetTotalPageCount()
     }
 
     TArray<FCryptoAssetData> OrderedAssets;
+    TArray<FCryptoAssetStatus> OrderedStatuses;
 
-    FinanceSubsystem->GetOrderedTargetAssets(OrderedAssets);
+    GetFilteredAssetSnapshot(
+        OrderedAssets,
+        OrderedStatuses
+    );
 
     if (OrderedAssets.IsEmpty())
     {
@@ -502,7 +487,6 @@ void ACryptoTerminalActor::ClampScrollOffset(int32 TotalAssets)
 // DISTRIBUCIÓN ESPACIAL
 // ============================================================
 
-/** Calcula la posición relativa de un slot según el modo seleccionado. */
 FVector ACryptoTerminalActor::CalculateSlotPosition(
     int32 Index,
     int32 TotalElements
@@ -573,9 +557,7 @@ FVector ACryptoTerminalActor::CalculateSlotPosition(
     }
 
     default:
-    {
         break;
-    }
     }
 
     return Offset;
@@ -586,12 +568,6 @@ FVector ACryptoTerminalActor::CalculateSlotPosition(
 // CREACIÓN DE SLOTS
 // ============================================================
 
-/**
- * Crea una cantidad fija de actores visuales según DisplaySlotCount.
- *
- * Los slots se reutilizan durante las actualizaciones financieras.
- * No se crean actores nuevos por cada mensaje recibido.
- */
 void ACryptoTerminalActor::CreateSlotActors()
 {
     if (!SpawnedSlots.IsEmpty())
@@ -698,15 +674,6 @@ void ACryptoTerminalActor::CreateSlotActors()
 // RESOLUCIÓN DE PRESENTACIÓN: KEY + TEXTURA
 // ============================================================
 
-/**
- * Resuelve la KEY y la textura asociadas a un símbolo financiero.
- *
- * Primero busca coincidencia exacta y después intenta resolver
- * el símbolo base eliminando el sufijo USDT.
- *
- * La función devuelve true si encontró una KEY compatible.
- * Una KEY encontrada no garantiza que su textura sea válida.
- */
 bool ACryptoTerminalActor::ResolveAssetPresentation(
     const FString& AssetSymbol,
     FString& OutAssetKey,
@@ -716,10 +683,6 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
     OutAssetKey.Empty();
     OutIconTexture = nullptr;
 
-    // --------------------------------------------------------
-    // 1. NORMALIZAR EL SÍMBOLO
-    // --------------------------------------------------------
-
     const FString NormalizedSymbol =
         AssetSymbol.ToUpper().TrimStartAndEnd();
 
@@ -728,10 +691,7 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
         return false;
     }
 
-    // --------------------------------------------------------
-    // 2. BUSCAR COINCIDENCIA EXACTA
-    // --------------------------------------------------------
-
+    // Buscar coincidencia exacta.
     for (const TPair<FString, TObjectPtr<UTexture2D>>& Entry : CoinTextureMap)
     {
         const FString NormalizedKey =
@@ -745,10 +705,6 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
             return true;
         }
     }
-
-    // --------------------------------------------------------
-    // 3. COMPROBAR SUFIJO USDT
-    // --------------------------------------------------------
 
     const FString MarketSuffix = TEXT("USDT");
 
@@ -765,17 +721,9 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
         return false;
     }
 
-    // --------------------------------------------------------
-    // 4. OBTENER SÍMBOLO BASE
-    // --------------------------------------------------------
-
     const FString BaseSymbol = NormalizedSymbol.LeftChop(
         MarketSuffix.Len()
     );
-
-    // --------------------------------------------------------
-    // 5. BUSCAR CLAVE BASE
-    // --------------------------------------------------------
 
     for (const TPair<FString, TObjectPtr<UTexture2D>>& Entry : CoinTextureMap)
     {
@@ -799,253 +747,218 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
 // ACTUALIZACIÓN DE SLOTS
 // ============================================================
 
-/**
- * Obtiene el catálogo ordenado del Subsystem y actualiza cada slot.
- *
- * Cada slot recibe:
- * - AssetData.
- * - IconTexture.
- * - AssetKey.
- *
- * Esta función se ejecuta ante actualizaciones financieras o cambios
- * de página. No contiene diagnósticos detallados por slot para evitar
- * saturar el Output Log.
- */
- // ============================================================
- // ACTUALIZACIÓN DE SLOTS
- // ============================================================
+void ACryptoTerminalActor::UpdateVisibleSlots()
+{
+    // --------------------------------------------------------
+    // 1. VALIDAR SUBSYSTEM
+    // --------------------------------------------------------
 
- /**
-  * Obtiene una snapshot conjunta del Subsystem y actualiza
-  * los slots visibles.
-  *
-  * Cada slot recibe:
-  * - FCryptoAssetData.
-  * - FCryptoAssetStatus.
-  * - IconTexture.
-  * - AssetKey.
-  */
-  void ACryptoTerminalActor::UpdateVisibleSlots()
-  {
-      // --------------------------------------------------------
-      // 1. VALIDAR SUBSYSTEM
-      // --------------------------------------------------------
+    if (!IsValid(FinanceSubsystem))
+    {
+        FinanceSubsystem = ResolveFinanceSubsystem();
+    }
 
-      if (!IsValid(FinanceSubsystem))
-      {
-          FinanceSubsystem = ResolveFinanceSubsystem();
-      }
+    if (!IsValid(FinanceSubsystem))
+    {
+        UE_LOG(
+            LogTemp,
+            Error,
+            TEXT("[Vantage][Terminal] UpdateVisibleSlots: FinanceSubsystem inválido.")
+        );
 
-      if (!IsValid(FinanceSubsystem))
-      {
-          UE_LOG(
-              LogTemp,
-              Error,
-              TEXT("[Vantage][Terminal] UpdateVisibleSlots: FinanceSubsystem invalido.")
-          );
+        OnTerminalNavigationUpdated.Broadcast();
+        return;
+    }
 
-          OnTerminalNavigationUpdated.Broadcast();
+    // --------------------------------------------------------
+    // 2. VALIDAR SLOTS
+    // --------------------------------------------------------
 
-          return;
-      }
+    if (SpawnedSlots.IsEmpty())
+    {
+        UE_LOG(
+            LogTemp,
+            Warning,
+            TEXT("[Vantage][Terminal] UpdateVisibleSlots: no hay slots creados.")
+        );
 
-      // --------------------------------------------------------
-      // 2. VALIDAR SLOTS
-      // --------------------------------------------------------
+        OnTerminalNavigationUpdated.Broadcast();
+        return;
+    }
 
-      if (SpawnedSlots.IsEmpty())
-      {
-          UE_LOG(
-              LogTemp,
-              Warning,
-              TEXT("[Vantage][Terminal] UpdateVisibleSlots: no hay slots creados.")
-          );
+    // --------------------------------------------------------
+    // 3. OBTENER SNAPSHOT FILTRADA
+    // --------------------------------------------------------
 
-          OnTerminalNavigationUpdated.Broadcast();
+    TArray<FCryptoAssetData> OrderedAssets;
+    TArray<FCryptoAssetStatus> OrderedStatuses;
 
-          return;
-      }
+    GetFilteredAssetSnapshot(
+        OrderedAssets,
+        OrderedStatuses
+    );
 
-      // --------------------------------------------------------
-      // 3. OBTENER SNAPSHOT CONJUNTA
-      // --------------------------------------------------------
+    // --------------------------------------------------------
+    // 4. SI NO HAY ACTIVOS VISIBLES, OCULTAR TODOS LOS SLOTS
+    // --------------------------------------------------------
 
-      TArray<FCryptoAssetData> OrderedAssets;
-      TArray<FCryptoAssetStatus> OrderedStatuses;
+    if (OrderedAssets.IsEmpty())
+    {
+        GlobalScrollOffset = 0;
 
-      FinanceSubsystem->GetOrderedTargetAssetsWithStatuses(
-          OrderedAssets,
-          OrderedStatuses
-      );
+        for (ACryptoSlotActor* Slot : SpawnedSlots)
+        {
+            if (!IsValid(Slot))
+            {
+                continue;
+            }
 
-      if (OrderedAssets.IsEmpty())
-      {
-          GlobalScrollOffset = 0;
+            Slot->SetActorHiddenInGame(true);
+            Slot->SetActorEnableCollision(false);
+        }
 
-          OnTerminalNavigationUpdated.Broadcast();
+        LastAppliedScrollOffset = GlobalScrollOffset;
 
-          return;
-      }
+        OnTerminalNavigationUpdated.Broadcast();
+        return;
+    }
 
-      // --------------------------------------------------------
-      // 4. VALIDAR DESPLAZAMIENTO
-      // --------------------------------------------------------
+    // --------------------------------------------------------
+    // 5. VALIDAR DESPLAZAMIENTO
+    // --------------------------------------------------------
 
-      ClampScrollOffset(OrderedAssets.Num());
+    ClampScrollOffset(OrderedAssets.Num());
 
-      // --------------------------------------------------------
-      // 5. ACTUALIZAR SLOTS VISIBLES
-      // --------------------------------------------------------
+    // --------------------------------------------------------
+    // 6. ACTUALIZAR SLOTS VISIBLES
+    // --------------------------------------------------------
 
-      for (int32 SlotIndex = 0;
-          SlotIndex < SpawnedSlots.Num();
-          ++SlotIndex)
-      {
-          ACryptoSlotActor* Slot = SpawnedSlots[SlotIndex];
+    for (int32 SlotIndex = 0;
+        SlotIndex < SpawnedSlots.Num();
+        ++SlotIndex)
+    {
+        ACryptoSlotActor* Slot = SpawnedSlots[SlotIndex];
 
-          if (!IsValid(Slot))
-          {
-              continue;
-          }
+        if (!IsValid(Slot))
+        {
+            continue;
+        }
 
-          const int32 AssetIndex =
-              GlobalScrollOffset + SlotIndex;
+        const int32 AssetIndex =
+            GlobalScrollOffset + SlotIndex;
 
-          // ----------------------------------------------------
-          // SLOT SIN ACTIVO ASIGNADO
-          // ----------------------------------------------------
+        // ----------------------------------------------------
+        // SLOT SIN ACTIVO ASIGNADO
+        // ----------------------------------------------------
 
-          if (!OrderedAssets.IsValidIndex(AssetIndex))
-          {
-              FCryptoAssetData EmptyAsset;
+        if (!OrderedAssets.IsValidIndex(AssetIndex))
+        {
+            Slot->SetActorHiddenInGame(true);
+            Slot->SetActorEnableCollision(false);
 
-              FCryptoAssetStatus EmptyStatus;
+            continue;
+        }
 
-              EmptyStatus.Status =
-                  ECryptoAssetStatus::NoData;
+        // ----------------------------------------------------
+        // OBTENER DATOS FINANCIEROS
+        // ----------------------------------------------------
 
-              EmptyStatus.Reason =
-                  TEXT("Slot sin activo asignado.");
+        const FCryptoAssetData& AssetData =
+            OrderedAssets[AssetIndex];
 
-              EmptyStatus.bMarketAvailable = false;
-              EmptyStatus.bHasValidStatus = false;
+        // ----------------------------------------------------
+        // OBTENER ESTADO DEL MERCADO
+        // ----------------------------------------------------
 
-              Slot->InitSlot(
-                  EmptyAsset,
-                  EmptyStatus,
-                  nullptr,
-                  FString()
-              );
+        FCryptoAssetStatus AssetStatus;
 
-              Slot->SetActorHiddenInGame(true);
-              Slot->SetActorEnableCollision(false);
+        if (OrderedStatuses.IsValidIndex(AssetIndex))
+        {
+            AssetStatus = OrderedStatuses[AssetIndex];
+        }
+        else
+        {
+            AssetStatus.Status = ECryptoAssetStatus::NoData;
 
-              continue;
-          }
+            AssetStatus.Reason =
+                TEXT("No se pudo obtener el estado del activo.");
 
-          // ----------------------------------------------------
-          // OBTENER DATOS FINANCIEROS
-          // ----------------------------------------------------
+            AssetStatus.bMarketAvailable = false;
+            AssetStatus.bHasValidStatus = false;
 
-          const FCryptoAssetData& AssetData =
-              OrderedAssets[AssetIndex];
+            UE_LOG(
+                LogTemp,
+                Error,
+                TEXT(
+                    "[Vantage][Terminal] Estado faltante. "
+                    "Indice: %d | Simbolo: %s"
+                ),
+                AssetIndex,
+                *AssetData.Symbol
+            );
+        }
 
-          // ----------------------------------------------------
-          // OBTENER ESTADO DEL MERCADO
-          // ----------------------------------------------------
+        // ----------------------------------------------------
+        // RESOLVER KEY Y TEXTURA
+        // ----------------------------------------------------
 
-          FCryptoAssetStatus AssetStatus;
+        FString AssetKey;
+        UTexture2D* IconTexture = nullptr;
 
-          if (OrderedStatuses.IsValidIndex(AssetIndex))
-          {
-              AssetStatus = OrderedStatuses[AssetIndex];
-          }
-          else
-          {
-              // Protección ante cualquier inconsistencia.
-              AssetStatus.Status =
-                  ECryptoAssetStatus::NoData;
+        ResolveAssetPresentation(
+            AssetData.Symbol,
+            AssetKey,
+            IconTexture
+        );
 
-              AssetStatus.Reason =
-                  TEXT("No se pudo obtener el estado del activo.");
+        // ----------------------------------------------------
+        // ACTUALIZAR ACTOR
+        // ----------------------------------------------------
 
-              AssetStatus.bMarketAvailable = false;
-              AssetStatus.bHasValidStatus = false;
+        Slot->SetActorHiddenInGame(false);
+        Slot->SetActorEnableCollision(true);
 
-              UE_LOG(
-                  LogTemp,
-                  Error,
-                  TEXT(
-                      "[Vantage][Terminal] Estado faltante. "
-                      "Indice: %d | Simbolo: %s"
-                  ),
-                  AssetIndex,
-                  *AssetData.Symbol
-              );
-          }
+        Slot->InitSlot(
+            AssetData,
+            AssetStatus,
+            IconTexture,
+            AssetKey
+        );
 
-          // ----------------------------------------------------
-          // RESOLVER KEY Y TEXTURA
-          // ----------------------------------------------------
+        // ----------------------------------------------------
+        // ACTUALIZAR POSICIÓN
+        // ----------------------------------------------------
 
-          FString AssetKey;
-          UTexture2D* IconTexture = nullptr;
+        Slot->SetActorRelativeLocation(
+            CalculateSlotPosition(
+                SlotIndex,
+                SpawnedSlots.Num()
+            )
+        );
 
-          ResolveAssetPresentation(
-              AssetData.Symbol,
-              AssetKey,
-              IconTexture
-          );
+        Slot->SetActorRelativeRotation(
+            FRotator::ZeroRotator
+        );
+    }
 
-          // ----------------------------------------------------
-          // ACTUALIZAR ACTOR
-          // ----------------------------------------------------
+    // --------------------------------------------------------
+    // 7. GUARDAR DESPLAZAMIENTO APLICADO
+    // --------------------------------------------------------
 
-          Slot->SetActorHiddenInGame(false);
-          Slot->SetActorEnableCollision(true);
+    LastAppliedScrollOffset = GlobalScrollOffset;
 
-          Slot->InitSlot(
-              AssetData,
-              AssetStatus,
-              IconTexture,
-              AssetKey
-          );
+    // --------------------------------------------------------
+    // 8. NOTIFICAR NAVEGACIÓN
+    // --------------------------------------------------------
 
-          // ----------------------------------------------------
-          // ACTUALIZAR POSICIÓN
-          // ----------------------------------------------------
-
-          Slot->SetActorRelativeLocation(
-              CalculateSlotPosition(
-                  SlotIndex,
-                  SpawnedSlots.Num()
-              )
-          );
-
-          Slot->SetActorRelativeRotation(
-              FRotator::ZeroRotator
-          );
-      }
-
-      // --------------------------------------------------------
-      // 6. GUARDAR DESPLAZAMIENTO APLICADO
-      // --------------------------------------------------------
-
-      LastAppliedScrollOffset = GlobalScrollOffset;
-
-      // --------------------------------------------------------
-      // 7. NOTIFICAR NAVEGACIÓN
-      // --------------------------------------------------------
-
-      OnTerminalNavigationUpdated.Broadcast();
-  }
+    OnTerminalNavigationUpdated.Broadcast();
+}
 
 
 // ============================================================
 // ACTUALIZACIÓN PÚBLICA DEL TERMINAL
 // ============================================================
 
-/** Punto de entrada público para solicitar una actualización visual. */
 void ACryptoTerminalActor::RefreshTerminal()
 {
     if (!IsValid(FinanceSubsystem))
@@ -1067,14 +980,6 @@ void ACryptoTerminalActor::RefreshTerminal()
 // EVENTO DE DATOS FINANCIEROS
 // ============================================================
 
-/**
- * Recibe la notificación del Subsystem cuando hay datos nuevos.
- *
- * El terminal vuelve a consultar el catálogo ordenado para mantener
- * la paginación estable.
- *
- * UpdatedAssets se conserva en la firma del delegado por compatibilidad.
- */
 void ACryptoTerminalActor::HandleCryptoDataUpdated(
     const TArray<FCryptoAssetData>& UpdatedAssets
 )
@@ -1087,7 +992,6 @@ void ACryptoTerminalActor::HandleCryptoDataUpdated(
 // INTERACCIÓN CON ACTIVOS
 // ============================================================
 
-/** Busca el activo directamente en el Subsystem mediante su símbolo. */
 void ACryptoTerminalActor::HandleSlotTap(const FString& AssetSymbol)
 {
     const FString NormalizedSymbol =
@@ -1138,12 +1042,6 @@ void ACryptoTerminalActor::HandleSlotTap(const FString& AssetSymbol)
 // DEPURACIÓN EN PANTALLA
 // ============================================================
 
-/**
- * Muestra información de los activos de la página actual.
- *
- * Es una función de consulta y no modifica el estado del terminal.
- * Esta salida se controla mediante bEnableDebugOutput y PrintInterval.
- */
 void ACryptoTerminalActor::PrintVisibleAssets() const
 {
     if (!bEnableDebugOutput || !GEngine || !IsValid(FinanceSubsystem))
@@ -1152,8 +1050,12 @@ void ACryptoTerminalActor::PrintVisibleAssets() const
     }
 
     TArray<FCryptoAssetData> OrderedAssets;
+    TArray<FCryptoAssetStatus> OrderedStatuses;
 
-    FinanceSubsystem->GetOrderedTargetAssets(OrderedAssets);
+    GetFilteredAssetSnapshot(
+        OrderedAssets,
+        OrderedStatuses
+    );
 
     const int32 SafeDisplayCount = FMath::Clamp(
         DisplaySlotCount,
@@ -1197,15 +1099,6 @@ void ACryptoTerminalActor::PrintVisibleAssets() const
 // SISTEMA DE DIAGNÓSTICO PERIÓDICO
 // ============================================================
 
-/**
- * StartDiagnosticTimer
- *
- * Registra un temporizador del World Timer Manager.
- *
- * El temporizador no interviene en la actualización financiera.
- * Solo consulta el estado de los activos visibles para generar
- * un resumen de diagnóstico cada DiagnosticInterval segundos.
- */
 void ACryptoTerminalActor::StartDiagnosticTimer()
 {
     StopDiagnosticTimer();
@@ -1238,7 +1131,6 @@ void ACryptoTerminalActor::StartDiagnosticTimer()
 }
 
 
-/** Detiene y libera el temporizador de diagnóstico. */
 void ACryptoTerminalActor::StopDiagnosticTimer()
 {
     UWorld* World = GetWorld();
@@ -1252,24 +1144,6 @@ void ACryptoTerminalActor::StopDiagnosticTimer()
 }
 
 
-/**
- * EmitPeriodicDiagnostics
- *
- * Construye un resumen del estado de los activos visibles.
- *
- * CLASIFICACIONES:
- * - Con datos: el símbolo existe en AssetCache del Subsystem.
- * - Placeholder: el símbolo todavía no existe en AssetCache.
- * - Sin KEY: no existe una entrada compatible en CoinTextureMap.
- * - Sin textura: existe una KEY, pero no hay textura válida.
- *
- * GetAssetData consulta directamente el caché. No se interpreta
- * LastPrice == 0 como sin datos, porque un valor numérico por sí solo
- * no permite distinguir un placeholder de un dato real.
- *
- * El máximo de consultas está limitado a los activos visibles
- * de la página actual, con un máximo de 25 slots.
- */
 void ACryptoTerminalActor::EmitPeriodicDiagnostics()
 {
     if (!bEnableDiagnostics)
@@ -1313,10 +1187,6 @@ void ACryptoTerminalActor::EmitPeriodicDiagnostics()
 
     FString DetailedOutput;
 
-    // --------------------------------------------------------
-    // RECORRER EXCLUSIVAMENTE LOS SLOTS ADMINISTRADOS
-    // --------------------------------------------------------
-
     for (int32 SlotIndex = 0; SlotIndex < SpawnedSlots.Num(); ++SlotIndex)
     {
         ACryptoSlotActor* Slot = SpawnedSlots[SlotIndex];
@@ -1346,10 +1216,6 @@ void ACryptoTerminalActor::EmitPeriodicDiagnostics()
         const FCryptoAssetData SlotData = Slot->GetCurrentAssetData();
         const FString Symbol = SlotData.Symbol;
 
-        // ----------------------------------------------------
-        // 1. COMPROBAR SI EXISTEN DATOS REALES EN EL CACHÉ
-        // ----------------------------------------------------
-
         FCryptoAssetData CachedAssetData;
 
         const bool bHasRealData =
@@ -1364,10 +1230,6 @@ void ACryptoTerminalActor::EmitPeriodicDiagnostics()
         {
             ++PlaceholderCount;
         }
-
-        // ----------------------------------------------------
-        // 2. COMPROBAR LA RESOLUCIÓN DE PRESENTACIÓN
-        // ----------------------------------------------------
 
         FString ResolvedKey;
         UTexture2D* ResolvedTexture = nullptr;
@@ -1386,10 +1248,6 @@ void ACryptoTerminalActor::EmitPeriodicDiagnostics()
         {
             ++MissingTextureCount;
         }
-
-        // ----------------------------------------------------
-        // 3. DIAGNÓSTICO INDIVIDUAL OPCIONAL
-        // ----------------------------------------------------
 
         if (bEnableDetailedDiagnostics)
         {
@@ -1423,10 +1281,6 @@ void ACryptoTerminalActor::EmitPeriodicDiagnostics()
         }
     }
 
-    // --------------------------------------------------------
-    // CONSTRUIR RESUMEN
-    // --------------------------------------------------------
-
     const FString Summary = FString::Printf(
         TEXT(
             "Slots visibles: %d | Datos reales: %d | Placeholders: %d | "
@@ -1443,10 +1297,6 @@ void ACryptoTerminalActor::EmitPeriodicDiagnostics()
         GetTotalPageCount()
     );
 
-    // --------------------------------------------------------
-    // EMITIR SOLO SI CAMBIÓ EL RESUMEN
-    // --------------------------------------------------------
-
     if (!bLogOnlyChanges || Summary != LastDiagnosticSummary)
     {
         UE_LOG(
@@ -1458,10 +1308,6 @@ void ACryptoTerminalActor::EmitPeriodicDiagnostics()
 
         LastDiagnosticSummary = Summary;
     }
-
-    // --------------------------------------------------------
-    // EMITIR DETALLE SOLO CUANDO ESTÁ HABILITADO
-    // --------------------------------------------------------
 
     if (bEnableDetailedDiagnostics && !DetailedOutput.IsEmpty())
     {
@@ -1479,32 +1325,17 @@ void ACryptoTerminalActor::EmitPeriodicDiagnostics()
 // TICK
 // ============================================================
 
-/**
- * No consulta ni procesa datos financieros en cada frame.
- *
- * Solo realiza dos tareas:
- * - Detectar si cambió el desplazamiento global.
- * - Ejecutar la salida de depuración en pantalla cuando corresponde.
- *
- * El diagnóstico detallado no se ejecuta desde Tick.
- */
 void ACryptoTerminalActor::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 
-    // --------------------------------------------------------
-    // 1. DETECTAR CAMBIOS DE PÁGINA
-    // --------------------------------------------------------
-
+    // Detectar cambios de página.
     if (GlobalScrollOffset != LastAppliedScrollOffset)
     {
         UpdateVisibleSlots();
     }
 
-    // --------------------------------------------------------
-    // 2. SALIDA DE DEPURACIÓN OPCIONAL EN PANTALLA
-    // --------------------------------------------------------
-
+    // Depuración opcional en pantalla.
     if (!bEnableDebugOutput)
     {
         return;

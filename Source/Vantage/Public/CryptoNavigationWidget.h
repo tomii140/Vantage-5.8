@@ -12,13 +12,7 @@ class UTextBlock;
 /**
  * UCryptoNavigationWidget
  *
- * Clase base C++ del widget de navegación.
- *
- * RESPONSABILIDADES:
- * - Recibir una referencia directa al terminal.
- * - Gestionar los botones de navegación.
- * - Solicitar cambios de página.
- * - Actualizar el contador visual.
+ * Gestiona la navegación y el filtro visual de slots.
  */
 UCLASS()
 class VANTAGE_API UCryptoNavigationWidget : public UUserWidget
@@ -31,26 +25,19 @@ public:
     // REFERENCIA AL TERMINAL
     // ------------------------------------------------------------
 
-    /** Recibe el terminal que administra esta navegación. */
     void SetTerminalReference(ACryptoTerminalActor* InTerminal);
 
     // ------------------------------------------------------------
     // ACTUALIZACIÓN PÚBLICA
     // ------------------------------------------------------------
 
-    /**
-     * Actualiza el contador y el estado de los botones.
-     *
-     * Puede ser llamada desde ACryptoTerminalActor después
-     * de actualizar los slots o cambiar de página.
-     */
     UFUNCTION(BlueprintCallable, Category = "Vantage|Navigation")
     void RefreshNavigation();
 
 protected:
 
     // ------------------------------------------------------------
-    // COMPONENTES VINCULADOS DESDE WBP_CryptoNavigation
+    // COMPONENTES UMG
     // ------------------------------------------------------------
 
     UPROPERTY(meta = (BindWidget))
@@ -62,12 +49,14 @@ protected:
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<UButton> Next_btn;
 
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UButton> HiddenSlots_btn;
+
     // ------------------------------------------------------------
     // CICLO DE VIDA
     // ------------------------------------------------------------
 
     virtual void NativeConstruct() override;
-
     virtual void NativeDestruct() override;
 
 private:
@@ -80,6 +69,12 @@ private:
     TObjectPtr<ACryptoTerminalActor> TerminalReference;
 
     // ------------------------------------------------------------
+    // ESTADO DEL FILTRO
+    // ------------------------------------------------------------
+
+    bool bHideInactiveSlots = false;
+
+    // ------------------------------------------------------------
     // EVENTOS DE LOS BOTONES
     // ------------------------------------------------------------
 
@@ -89,10 +84,12 @@ private:
     UFUNCTION()
     void HandleNextClicked();
 
+    UFUNCTION()
+    void HandleHiddenSlots();
+
     // ------------------------------------------------------------
     // ACTUALIZACIÓN INTERNA
     // ------------------------------------------------------------
 
-    /** Implementación interna de la actualización visual. */
     void RefreshNavigationState();
 };
