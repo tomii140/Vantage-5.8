@@ -12,6 +12,42 @@
 // Texturas.
 #include "Engine/Texture2D.h"
 
+// ============================================================
+// COMPARACIÓN DE DATOS
+// ============================================================
+
+/**
+ * Comprueba si los datos financieros cambiaron.
+ * La comparación exacta permite detectar cualquier variación recibida.
+ */
+static bool HasAssetDataChanged(
+    const FCryptoAssetData& CurrentData,
+    const FCryptoAssetData& NewData)
+{
+    return
+        CurrentData.Symbol != NewData.Symbol ||
+        CurrentData.LastPrice != NewData.LastPrice ||
+        CurrentData.PriceChange != NewData.PriceChange ||
+        CurrentData.PriceChangePercent != NewData.PriceChangePercent ||
+        CurrentData.HighPrice != NewData.HighPrice ||
+        CurrentData.LowPrice != NewData.LowPrice ||
+        CurrentData.Volume != NewData.Volume ||
+        CurrentData.bHasValidData != NewData.bHasValidData;
+}
+
+/**
+ * Comprueba si cambió el estado del mercado.
+ */
+static bool HasAssetStatusChanged(
+    const FCryptoAssetStatus& CurrentStatus,
+    const FCryptoAssetStatus& NewStatus)
+{
+    return
+        CurrentStatus.Status != NewStatus.Status ||
+        CurrentStatus.Reason != NewStatus.Reason ||
+        CurrentStatus.bMarketAvailable != NewStatus.bMarketAvailable ||
+        CurrentStatus.bHasValidStatus != NewStatus.bHasValidStatus;
+}
 
 // ============================================================
 // CONSTRUCTOR
@@ -26,26 +62,15 @@
  * └── CardMeshComponent
  *     ├── IconPlaneComponent
  *     └── UIWidgetComponent
- *
- * El plano contiene el logo y el Widget contiene los datos.
  */
 ACryptoSlotActor::ACryptoSlotActor()
 {
     // El slot recibe actualizaciones mediante InitSlot.
-    // No necesita ejecutar lógica continuamente por Tick.
     PrimaryActorTick.bCanEverTick = false;
-
-    // --------------------------------------------------------
-    // ROOT COMPONENT
-    // --------------------------------------------------------
 
     RootComponent = CreateDefaultSubobject<USceneComponent>(
         TEXT("RootComponent")
     );
-
-    // --------------------------------------------------------
-    // CARD MESH
-    // --------------------------------------------------------
 
     CardMeshComponent = CreateDefaultSubobject<UStaticMeshComponent>(
         TEXT("CardMeshComponent")
@@ -53,19 +78,11 @@ ACryptoSlotActor::ACryptoSlotActor()
 
     CardMeshComponent->SetupAttachment(RootComponent);
 
-    // --------------------------------------------------------
-    // ICON PLANE
-    // --------------------------------------------------------
-
     IconPlaneComponent = CreateDefaultSubobject<UStaticMeshComponent>(
         TEXT("IconPlaneComponent")
     );
 
     IconPlaneComponent->SetupAttachment(CardMeshComponent);
-
-    // --------------------------------------------------------
-    // WIDGET COMPONENT
-    // --------------------------------------------------------
 
     UIWidgetComponent = CreateDefaultSubobject<UWidgetComponent>(
         TEXT("UIWidgetComponent")
@@ -73,23 +90,17 @@ ACryptoSlotActor::ACryptoSlotActor()
 
     UIWidgetComponent->SetupAttachment(CardMeshComponent);
 
-    // El Widget se representa físicamente dentro del mundo.
     UIWidgetComponent->SetWidgetSpace(EWidgetSpace::World);
-
-    // Permite ajustar el tamaño según el contenido del Widget.
     UIWidgetComponent->SetDrawAtDesiredSize(true);
 }
-
 
 // ============================================================
 // CICLO DE VIDA
 // ============================================================
 
 /**
- * BeginPlay
- *
- * Crea el material dinámico y vuelve a aplicar la textura
- * almacenada por si InitSlot fue llamado antes de BeginPlay.
+ * Crea el material dinámico y aplica la textura almacenada
+ * si InitSlot fue ejecutado antes de BeginPlay.
  */
 void ACryptoSlotActor::BeginPlay()
 {
@@ -103,60 +114,69 @@ void ACryptoSlotActor::BeginPlay()
     }
 }
 
-
 // ============================================================
 // INICIALIZACIÓN DEL SLOT
 // ============================================================
 
 /**
- * InitSlot
+ * Recibe los datos financieros, el estado y la presentación.
  *
- * Recibe los datos financieros, la textura y la KEY identificadora.
- *
- * IMPORTANTE:
- * El símbolo original del mercado no se modifica.
- *
- * Ejemplo:
- * AssetData.Symbol = BTCUSDT
- * AssetKey = BTC
- *
- * Cada slot conserva su propia información y su propia instancia
- * dinámica del material.
+ * Solo notifica a Blueprint cuando existe un cambio real.
+ * La textura únicamente se reaplica cuando cambia su referencia.
  */
 void ACryptoSlotActor::InitSlot(
     const FCryptoAssetData& AssetData,
     const FCryptoAssetStatus& AssetStatus,
     UTexture2D* IconTexture,
-    const FString& AssetKey
-)
+    const FString& AssetKey)
 {
-    // --------------------------------------------------------
-    // 1. GUARDAR INFORMACIÓN FINANCIERA Y ESTADO
-    // --------------------------------------------------------
+    const bool bFirstInitialization = !bHasInitializedData;
 
+    const bool bDataChanged =
+        bFirstInitialization ||
+        HasAssetDataChanged(CurrentAssetData, AssetData);
+
+    const bool bStatusChanged =
+        bFirstInitialization ||
+        HasAssetStatusChanged(CurrentAssetStatus, AssetStatus);
+
+    const bool bPresentationChanged =
+        bFirstInitialization ||
+        CurrentAssetKey != AssetKey ||
+        CurrentIconTexture != IconTexture;
+
+    // No repetir trabajo si nada cambió.
+    if (!bDataChanged && !bStatusChanged && !bPresentationChanged)
+    {
+        return;
+    }
+
+    // Guardar la información recibida.
     CurrentAssetData = AssetData;
     CurrentAssetStatus = AssetStatus;
     CurrentAssetKey = AssetKey;
-    CurrentIconTexture = IconTexture;
+
+    // Actualizar la referencia de textura.
+    if (bPresentationChanged)
+    {
+        CurrentIconTexture = IconTexture;
+    }
 
     bHasInitializedData = true;
 
-    // --------------------------------------------------------
-    // 2. CREAR O VALIDAR MATERIAL DINÁMICO
-    // --------------------------------------------------------
+    // Crear el material únicamente si todavía no existe.
+    if (bPresentationChanged || !IsValid(DynamicIconMaterial))
+    {
+        CreateDynamicIconMaterial();
+    }
 
-    CreateDynamicIconMaterial();
+    // Aplicar la textura solamente si cambió su referencia.
+    if (bPresentationChanged)
+    {
+        ApplyIconTexture();
+    }
 
-    // --------------------------------------------------------
-    // 3. APLICAR O LIMPIAR LOGO
-    // --------------------------------------------------------
-
-    ApplyIconTexture();
-
-    // --------------------------------------------------------
-    // 4. NOTIFICAR A BLUEPRINT
-    // --------------------------------------------------------
-
+    // Notificar a Blueprint únicamente ante cambios reales.
     BP_OnSlotDataUpdated(
         CurrentAssetData,
         CurrentAssetStatus,
@@ -164,12 +184,10 @@ void ACryptoSlotActor::InitSlot(
     );
 }
 
-
 // ============================================================
-// CONSULTA DE DATOS
+// CONSULTAS DE DATOS
 // ============================================================
 
-/** Devuelve una copia de los datos actuales. */
 FCryptoAssetData ACryptoSlotActor::GetCurrentAssetData() const
 {
     return CurrentAssetData;
@@ -180,33 +198,20 @@ FCryptoAssetStatus ACryptoSlotActor::GetCurrentAssetStatus() const
     return CurrentAssetStatus;
 }
 
-
-/** Devuelve la KEY identificadora almacenada en el slot. */
 FString ACryptoSlotActor::GetCurrentAssetKey() const
 {
     return CurrentAssetKey;
 }
-
 
 // ============================================================
 // CREACIÓN DEL MATERIAL DINÁMICO
 // ============================================================
 
 /**
- * CreateDynamicIconMaterial
- *
- * Crea una instancia dinámica del material del IconPlaneComponent.
- *
- * El material original puede estar compartido por los slots.
- * La instancia dinámica permite que cada slot tenga su propia
- * textura sin modificar los demás.
+ * Crea una instancia dinámica independiente para cada slot.
  */
 void ACryptoSlotActor::CreateDynamicIconMaterial()
 {
-    // --------------------------------------------------------
-    // 1. VALIDAR COMPONENTE
-    // --------------------------------------------------------
-
     if (!IsValid(IconPlaneComponent))
     {
         if (!bHasLoggedMaterialFailure)
@@ -224,33 +229,22 @@ void ACryptoSlotActor::CreateDynamicIconMaterial()
         return;
     }
 
-    // --------------------------------------------------------
-    // 2. EVITAR INSTANCIAS DUPLICADAS
-    // --------------------------------------------------------
-
+    // Evitar crear instancias duplicadas.
     if (IsValid(DynamicIconMaterial))
     {
         return;
     }
 
-    // --------------------------------------------------------
-    // 3. VALIDAR ÍNDICE
-    // --------------------------------------------------------
-
     const int32 MaterialCount = IconPlaneComponent->GetNumMaterials();
 
-    if (IconMaterialIndex < 0 ||
-        IconMaterialIndex >= MaterialCount)
+    if (IconMaterialIndex < 0 || IconMaterialIndex >= MaterialCount)
     {
         if (!bHasLoggedMaterialFailure)
         {
             UE_LOG(
                 LogTemp,
                 Error,
-                TEXT(
-                    "[Vantage][Slot] Índice de material inválido. "
-                    "Actor: %s | Índice: %d | Materiales: %d"
-                ),
+                TEXT("[Vantage][Slot] Índice de material inválido. Actor: %s | Índice: %d | Materiales: %d"),
                 *GetName(),
                 IconMaterialIndex,
                 MaterialCount
@@ -262,10 +256,6 @@ void ACryptoSlotActor::CreateDynamicIconMaterial()
         return;
     }
 
-    // --------------------------------------------------------
-    // 4. VALIDAR MATERIAL ORIGINAL
-    // --------------------------------------------------------
-
     UMaterialInterface* OriginalMaterial =
         IconPlaneComponent->GetMaterial(IconMaterialIndex);
 
@@ -276,11 +266,7 @@ void ACryptoSlotActor::CreateDynamicIconMaterial()
             UE_LOG(
                 LogTemp,
                 Error,
-                TEXT(
-                    "[Vantage][Slot] No existe material asignado "
-                    "al índice %d de IconPlaneComponent. Actor: %s"
-                ),
-                IconMaterialIndex,
+                TEXT("[Vantage][Slot] No existe material asignado. Actor: %s"),
                 *GetName()
             );
 
@@ -289,10 +275,6 @@ void ACryptoSlotActor::CreateDynamicIconMaterial()
 
         return;
     }
-
-    // --------------------------------------------------------
-    // 5. CREAR MATERIAL DINÁMICO
-    // --------------------------------------------------------
 
     DynamicIconMaterial =
         IconPlaneComponent->CreateAndSetMaterialInstanceDynamic(
@@ -316,48 +298,27 @@ void ACryptoSlotActor::CreateDynamicIconMaterial()
         return;
     }
 
-    // Una nueva instancia debe recibir nuevamente la textura actual.
     LastAppliedIconTexture = nullptr;
     bHasLoggedMaterialFailure = false;
 
     UE_LOG(
         LogTemp,
         Log,
-        TEXT(
-            "[Vantage][Slot] Material dinámico creado. "
-            "Actor: %s | Material: %s | Parámetro: %s"
-        ),
+        TEXT("[Vantage][Slot] Material dinámico creado. Actor: %s | Material: %s"),
         *GetName(),
-        *OriginalMaterial->GetName(),
-        *TextureParameterName.ToString()
+        *OriginalMaterial->GetName()
     );
 }
-
 
 // ============================================================
 // APLICACIÓN DE TEXTURAS
 // ============================================================
 
 /**
- * ApplyIconTexture
- *
- * Aplica la textura correspondiente al activo actual.
- *
- * COMPORTAMIENTO:
- * - Textura válida: la aplica si es diferente de la anterior.
- * - Textura nullptr: limpia el parámetro dinámico.
- * - Material inválido: informa el problema una sola vez.
- * - Parámetro vacío: informa el error.
- *
- * La limpieza de nullptr evita que un slot reutilizado conserve
- * el logo del activo que ocupaba anteriormente esa posición.
+ * Aplica o limpia la textura del activo actual.
  */
 void ACryptoSlotActor::ApplyIconTexture()
 {
-    // --------------------------------------------------------
-    // 1. VALIDAR MATERIAL DINÁMICO
-    // --------------------------------------------------------
-
     if (!IsValid(DynamicIconMaterial))
     {
         CreateDynamicIconMaterial();
@@ -367,10 +328,6 @@ void ACryptoSlotActor::ApplyIconTexture()
             return;
         }
     }
-
-    // --------------------------------------------------------
-    // 2. VALIDAR NOMBRE DEL PARÁMETRO
-    // --------------------------------------------------------
 
     if (TextureParameterName.IsNone())
     {
@@ -384,19 +341,9 @@ void ACryptoSlotActor::ApplyIconTexture()
         return;
     }
 
-    // --------------------------------------------------------
-    // 3. LIMPIAR TEXTURA CUANDO NO EXISTE UNA PRESENTACIÓN
-    // --------------------------------------------------------
-
+    // Limpiar la textura anterior cuando no existe una nueva.
     if (!IsValid(CurrentIconTexture))
     {
-        /*
-         * No dejamos la textura anterior aplicada.
-         *
-         * SetTextureParameterValue con nullptr restablece el valor
-         * del parámetro de la instancia dinámica y evita que el slot
-         * muestre un logo que pertenece a otro símbolo.
-         */
         if (LastAppliedIconTexture != nullptr)
         {
             DynamicIconMaterial->SetTextureParameterValue(
@@ -407,16 +354,12 @@ void ACryptoSlotActor::ApplyIconTexture()
             LastAppliedIconTexture = nullptr;
         }
 
-        // Evitar repetir el mismo warning en cada actualización.
         if (LastMissingTextureSymbol != CurrentAssetData.Symbol)
         {
             UE_LOG(
                 LogTemp,
                 Warning,
-                TEXT(
-                    "[Vantage][Slot] No existe textura para el activo. "
-                    "Actor: %s | Símbolo: %s | KEY: %s"
-                ),
+                TEXT("[Vantage][Slot] No existe textura. Actor: %s | Símbolo: %s | KEY: %s"),
                 *GetName(),
                 *CurrentAssetData.Symbol,
                 *CurrentAssetKey
@@ -428,43 +371,25 @@ void ACryptoSlotActor::ApplyIconTexture()
         return;
     }
 
-    // --------------------------------------------------------
-    // 4. EVITAR APLICACIONES REDUNDANTES
-    // --------------------------------------------------------
-
+    // Evitar volver a aplicar la misma textura.
     if (LastAppliedIconTexture == CurrentIconTexture)
     {
-        // La textura actual ya está aplicada.
         LastMissingTextureSymbol.Empty();
         return;
     }
-
-    // --------------------------------------------------------
-    // 5. APLICAR TEXTURA AL MATERIAL DINÁMICO
-    // --------------------------------------------------------
 
     DynamicIconMaterial->SetTextureParameterValue(
         TextureParameterName,
         CurrentIconTexture
     );
 
-    // Guardar la última textura aplicada.
     LastAppliedIconTexture = CurrentIconTexture;
-
-    // Limpiar el registro de textura faltante.
     LastMissingTextureSymbol.Empty();
-
-    // --------------------------------------------------------
-    // 6. REGISTRAR APLICACIÓN
-    // --------------------------------------------------------
 
     UE_LOG(
         LogTemp,
         Log,
-        TEXT(
-            "[Vantage][Slot] Textura aplicada. "
-            "Actor: %s | Símbolo: %s | KEY: %s | Textura: %s"
-        ),
+        TEXT("[Vantage][Slot] Textura aplicada. Actor: %s | Símbolo: %s | KEY: %s | Textura: %s"),
         *GetName(),
         *CurrentAssetData.Symbol,
         *CurrentAssetKey,
