@@ -101,7 +101,7 @@ void ACryptoTerminalActor::UpdateVisibleSlots(
             TEXT("[Vantage][Terminal] UpdateVisibleSlots: FinanceSubsystem inválido.")
         );
 
-        OnTerminalNavigationUpdated.Broadcast();
+        NotifyNavigationIfChanged(0);
         return;
     }
 
@@ -115,7 +115,7 @@ void ACryptoTerminalActor::UpdateVisibleSlots(
             TEXT("[Vantage][Terminal] UpdateVisibleSlots: no hay slots creados.")
         );
 
-        OnTerminalNavigationUpdated.Broadcast();
+        NotifyNavigationIfChanged(0);
         return;
     }
 
@@ -230,7 +230,8 @@ void ACryptoTerminalActor::UpdateVisibleSlots(
 
         LastAppliedScrollOffset = GlobalScrollOffset;
 
-        OnTerminalNavigationUpdated.Broadcast();
+        // Notificar solamente si cambió el estado de navegación.
+        NotifyNavigationIfChanged(0);
         return;
     }
 
@@ -334,9 +335,9 @@ void ACryptoTerminalActor::UpdateVisibleSlots(
 
     LastAppliedScrollOffset = GlobalScrollOffset;
 
-    // 8. NOTIFICAR NAVEGACIÓN
+    // 8. NOTIFICAR SOLO SI CAMBIÓ LA NAVEGACIÓN
 
-    OnTerminalNavigationUpdated.Broadcast();
+    NotifyNavigationIfChanged(OrderedAssets.Num());
 }
 
 // ============================================================
@@ -352,7 +353,7 @@ void ACryptoTerminalActor::RefreshTerminal()
 
     if (!IsValid(FinanceSubsystem))
     {
-        OnTerminalNavigationUpdated.Broadcast();
+        NotifyNavigationIfChanged(0);
         return;
     }
 

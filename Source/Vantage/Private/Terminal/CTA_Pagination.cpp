@@ -160,7 +160,7 @@ void ACryptoTerminalActor::NavigatePage(int32 PageDelta)
             TEXT("[Vantage][Navigation] No se puede navegar: FinanceSubsystem inválido.")
         );
 
-        OnTerminalNavigationUpdated.Broadcast();
+        NotifyNavigationIfChanged(0);
         return;
     }
 
