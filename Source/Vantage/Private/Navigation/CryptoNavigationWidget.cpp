@@ -1,13 +1,10 @@
 
 #include "Navigation/CryptoNavigationWidget.h"
 
-// Terminal.
 #include "Terminal/ACryptoTerminalActor.h"
 
-// Componentes UMG.
 #include "Components/Button.h"
 #include "Components/TextBlock.h"
-
 
 // ============================================================
 // REFERENCIA AL TERMINAL
@@ -27,7 +24,6 @@ void UCryptoNavigationWidget::SetTerminalReference(
 
     RefreshNavigationState();
 }
-
 
 // ============================================================
 // CONSTRUCCIÓN DEL WIDGET
@@ -64,7 +60,6 @@ void UCryptoNavigationWidget::NativeConstruct()
     RefreshNavigationState();
 }
 
-
 // ============================================================
 // DESTRUCCIÓN DEL WIDGET
 // ============================================================
@@ -100,7 +95,6 @@ void UCryptoNavigationWidget::NativeDestruct()
     Super::NativeDestruct();
 }
 
-
 // ============================================================
 // ACTUALIZACIÓN PÚBLICA
 // ============================================================
@@ -109,7 +103,6 @@ void UCryptoNavigationWidget::RefreshNavigation()
 {
     RefreshNavigationState();
 }
-
 
 // ============================================================
 // ACTUALIZACIÓN INTERNA
@@ -186,7 +179,6 @@ void UCryptoNavigationWidget::RefreshNavigationState()
     }
 }
 
-
 // ============================================================
 // EVENTO: PÁGINA ANTERIOR
 // ============================================================
@@ -198,11 +190,9 @@ void UCryptoNavigationWidget::HandlePreviousClicked()
         return;
     }
 
+    // El terminal notifica al widget cuando cambia la navegación.
     TerminalReference->NavigatePage(-1);
-
-    RefreshNavigationState();
 }
-
 
 // ============================================================
 // EVENTO: PÁGINA SIGUIENTE
@@ -215,11 +205,9 @@ void UCryptoNavigationWidget::HandleNextClicked()
         return;
     }
 
+    // El terminal notifica al widget cuando cambia la navegación.
     TerminalReference->NavigatePage(1);
-
-    RefreshNavigationState();
 }
-
 
 // ============================================================
 // EVENTO: OCULTAR / MOSTRAR INACTIVOS
@@ -237,6 +225,4 @@ void UCryptoNavigationWidget::HandleHiddenSlots()
     TerminalReference->SetHideInactiveSlots(
         bHideInactiveSlots
     );
-
-    RefreshNavigationState();
 }

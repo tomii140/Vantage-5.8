@@ -202,6 +202,13 @@ private:
 
     int32 LastAppliedScrollOffset = INDEX_NONE;
 
+    // Último estado de navegación notificado.
+    int32 LastNotifiedAssetCount = INDEX_NONE;
+    int32 LastNotifiedDisplaySlotCount = INDEX_NONE;
+    int32 LastNotifiedScrollOffset = INDEX_NONE;
+
+    bool bLastNotifiedHideInactiveSlots = false;
+
     static int32 GlobalScrollOffset;
 
     // ========================================================
@@ -232,6 +239,8 @@ private:
     void UpdateVisibleSlots(
         const TArray<FCryptoAssetData>* UpdatedAssets = nullptr
     );
+
+    void NotifyNavigationIfChanged(int32 TotalAssets);
 
     void ClampScrollOffset(int32 TotalAssets);
 

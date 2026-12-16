@@ -1,9 +1,10 @@
+
 #include "Terminal/ACryptoTerminalActor.h"
 
 #include "Core/CryptoFinanceSubsystem.h"
 
 // ============================================================
-// SNAPSHOT FILTRADA: DATA + STATUS
+// SNAPSHOT FILTRADO: DATA + STATUS
 // ============================================================
 
 void ACryptoTerminalActor::GetFilteredAssetSnapshot(
@@ -57,9 +58,42 @@ void ACryptoTerminalActor::GetFilteredAssetSnapshot(
             DefaultStatus.bMarketAvailable = false;
             DefaultStatus.bHasValidStatus = false;
 
-            OutStatuses.Add(DefaultStatus);
+            OutStatuses.Add(MoveTemp(DefaultStatus));
         }
     }
+}
+
+// ============================================================
+// NOTIFICACIÓN DE CAMBIOS DE NAVEGACIÓN
+// ============================================================
+
+void ACryptoTerminalActor::NotifyNavigationIfChanged(
+    int32 TotalAssets
+)
+{
+    const int32 SafeDisplayCount = FMath::Clamp(
+        DisplaySlotCount,
+        1,
+        25
+    );
+
+    const bool bNavigationChanged =
+        LastNotifiedAssetCount != TotalAssets ||
+        LastNotifiedDisplaySlotCount != SafeDisplayCount ||
+        LastNotifiedScrollOffset != GlobalScrollOffset ||
+        bLastNotifiedHideInactiveSlots != bHideInactiveSlots;
+
+    if (!bNavigationChanged)
+    {
+        return;
+    }
+
+    LastNotifiedAssetCount = TotalAssets;
+    LastNotifiedDisplaySlotCount = SafeDisplayCount;
+    LastNotifiedScrollOffset = GlobalScrollOffset;
+    bLastNotifiedHideInactiveSlots = bHideInactiveSlots;
+
+    OnTerminalNavigationUpdated.Broadcast();
 }
 
 // ============================================================
@@ -88,7 +122,6 @@ void ACryptoTerminalActor::SetHideInactiveSlots(bool bHide)
     }
 
     bHideInactiveSlots = bHide;
-
     GlobalScrollOffset = 0;
 
     LastAppliedScrollOffset = INDEX_NONE;
@@ -169,9 +202,9 @@ void ACryptoTerminalActor::NavigatePage(int32 PageDelta)
         TotalPages - 1
     );
 
+    // Si la página no cambia, no hace falta notificar.
     if (NewPage == CurrentPage)
     {
-        OnTerminalNavigationUpdated.Broadcast();
         return;
     }
 
