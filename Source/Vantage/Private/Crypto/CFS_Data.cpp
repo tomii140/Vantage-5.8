@@ -1,3 +1,4 @@
+
 #include "Core/CryptoFinanceSubsystem.h"
 
 // ------------------------------------------------------------
@@ -17,14 +18,12 @@
  * TryParseStrictDouble
  *
  * Convierte un FString a double y verifica que:
- *
  * - La cadena no esté vacía.
  * - La conversión haya comenzado correctamente.
  * - Toda la cadena haya sido procesada.
  * - El resultado sea un número finito.
  *
- * Evita aceptar conversiones parciales como:
- * "123.45ABC" -> 123.45
+ * Evita aceptar conversiones parciales.
  */
 static bool TryParseStrictDouble(const FString& Input, double& OutValue)
 {
@@ -37,25 +36,16 @@ static bool TryParseStrictDouble(const FString& Input, double& OutValue)
 
     TCHAR* EndPointer = nullptr;
 
-    // Conversión numérica mediante la función estándar de C.
     const double ParsedValue = std::wcstod(
         *Trimmed,
         &EndPointer
     );
 
-    // Comprobar que se haya convertido al menos un carácter.
-    if (EndPointer == *Trimmed)
+    if (EndPointer == *Trimmed || *EndPointer != TEXT('\0'))
     {
         return false;
     }
 
-    // Comprobar que no queden caracteres sin procesar.
-    if (*EndPointer != TEXT('\0'))
-    {
-        return false;
-    }
-
-    // Rechazar NaN e infinitos.
     if (!FMath::IsFinite(ParsedValue))
     {
         return false;
@@ -72,21 +62,8 @@ static bool TryParseStrictDouble(const FString& Input, double& OutValue)
 /**
  * ProcessWebSocketMessage
  *
- * Binance Combined Streams envía un objeto envoltorio:
- *
- * {
- *     "stream": "btcusdt@miniTicker",
- *     "data": {
- *         "s": "BTCUSDT",
- *         "c": "...",
- *         "o": "...",
- *         "h": "...",
- *         "l": "...",
- *         "v": "..."
- *     }
- * }
- *
- * Procesamos exclusivamente el objeto data.
+ * Procesa los mensajes Combined Streams de Binance.
+ * Actualiza exclusivamente la caché de datos financieros.
  */
 void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
     const FString& MessageString)
@@ -152,20 +129,7 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
     }
 
     // --------------------------------------------------------
-    // 4. FILTRAR MERCADOS NO AUTORIZADOS
-    // --------------------------------------------------------
-
-    {
-        FScopeLock Lock(&Mutex);
-
-        if (!AllowedSymbols.Contains(Symbol))
-        {
-            return;
-        }
-    }
-
-    // --------------------------------------------------------
-    // 5. LEER LOS CAMPOS DEL MINI TICKER
+    // 4. LEER LOS CAMPOS DEL MINI TICKER
     // --------------------------------------------------------
 
     FString LastPriceString;
@@ -206,7 +170,7 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
     }
 
     // --------------------------------------------------------
-    // 6. CONVERTIR Y VALIDAR LOS VALORES
+    // 5. CONVERTIR Y VALIDAR LOS VALORES
     // --------------------------------------------------------
 
     double LastPrice = 0.0;
@@ -248,7 +212,7 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
     }
 
     // --------------------------------------------------------
-    // 7. CONSTRUIR EL REGISTRO FINANCIERO
+    // 6. CONSTRUIR EL REGISTRO FINANCIERO
     // --------------------------------------------------------
 
     FCryptoAssetData AssetData;
@@ -266,24 +230,21 @@ void UCryptoFinanceSubsystem::ProcessWebSocketMessage(
         ((LastPrice - OpenPrice) / OpenPrice) * 100.0;
 
     // --------------------------------------------------------
-    // 8. ACTUALIZAR CACHÉ Y ESTADO
+    // 7. ACTUALIZAR CACHÉ Y ESTADO
     // --------------------------------------------------------
 
     {
         FScopeLock Lock(&Mutex);
 
-        /*
-         * Volvemos a comprobar el mercado dentro del bloqueo.
-         * Así evitamos insertar datos si cambió la disponibilidad.
-         */
+        // Validar el mercado y actualizar la caché bajo un único bloqueo.
         if (!AllowedSymbols.Contains(Symbol))
         {
             return;
         }
 
         // Este módulo administra exclusivamente datos financieros.
-        // El estado del mercado pertenece al módulo HTTP/exchangeInfo.
-        AssetCache.Add(Symbol, AssetData);
+        // El estado del mercado pertenece al módulo exchangeInfo.
+        AssetCache.Add(Symbol, MoveTemp(AssetData));
 
         bNewDataReceived = true;
     }
@@ -318,12 +279,11 @@ void UCryptoFinanceSubsystem::SetupTicker()
     );
 }
 
-
 /**
  * HandleTicker
  *
  * Emite una instantánea completa del catálogo cuando hay cambios.
- * Incluye placeholders para conservar los 25 activos.
+ * Incluye placeholders para conservar los activos del catálogo.
  */
 bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
 {
@@ -356,7 +316,6 @@ bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
 
     return true;
 }
-
 
 /**
  * BuildOrderedSnapshot
