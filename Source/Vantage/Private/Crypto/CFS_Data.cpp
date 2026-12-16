@@ -279,11 +279,12 @@ void UCryptoFinanceSubsystem::SetupTicker()
     );
 }
 
+
 /**
  * HandleTicker
  *
- * Emite una instantánea completa del catálogo cuando hay cambios.
- * Incluye placeholders para conservar los activos del catálogo.
+ * Consume los mensajes pendientes del WebSocket en bloques.
+ * Después construye y distribuye un único snapshot con los cambios.
  */
 bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
 {
@@ -291,6 +292,43 @@ bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
     {
         return false;
     }
+
+    // --------------------------------------------------------
+    // 1. CONSUMIR MENSAJES PENDIENTES
+    // --------------------------------------------------------
+
+    TSharedPtr<
+        TQueue<FPendingWebSocketMessage, EQueueMode::Mpsc>,
+        ESPMode::ThreadSafe
+    > MessageQueue = PendingWebSocketMessages;
+
+    if (MessageQueue.IsValid())
+    {
+        FPendingWebSocketMessage PendingMessage;
+
+        int32 ProcessedMessages = 0;
+
+        while (ProcessedMessages < MaxMessagesPerTick &&
+            MessageQueue->Dequeue(PendingMessage))
+        {
+            ++ProcessedMessages;
+
+            // Ignorar mensajes de conexiones anteriores.
+            if (PendingMessage.ConnectionGeneration != ConnectionGeneration ||
+                ConnectionState != EConnectionState::Connected)
+            {
+                continue;
+            }
+
+            LastMessageTimeSeconds = FPlatformTime::Seconds();
+
+            ProcessWebSocketMessage(PendingMessage.Message);
+        }
+    }
+
+    // --------------------------------------------------------
+    // 2. CONSTRUIR SNAPSHOT SI HUBO CAMBIOS
+    // --------------------------------------------------------
 
     bool bShouldBroadcast = false;
 
@@ -308,7 +346,10 @@ bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
         }
     }
 
-    // El delegado se ejecuta fuera del bloqueo.
+    // --------------------------------------------------------
+    // 3. DISTRIBUIR FUERA DEL BLOQUEO
+    // --------------------------------------------------------
+
     if (bShouldBroadcast)
     {
         OnCryptoDataUpdated.Broadcast(SnapshotList);
@@ -316,6 +357,7 @@ bool UCryptoFinanceSubsystem::HandleTicker(float DeltaTime)
 
     return true;
 }
+
 
 /**
  * BuildOrderedSnapshot

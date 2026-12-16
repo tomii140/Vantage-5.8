@@ -1,9 +1,11 @@
+
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "IWebSocket.h"
 #include "Containers/Ticker.h"
+#include "Containers/Queue.h"
 #include "Crypto/FCryptoAssetStatus.h"
 #include "HttpFwd.h"
 #include "Dom/JsonObject.h"
@@ -122,6 +124,27 @@ public:
     );
 
 private:
+
+    // ========================================================
+    // MENSAJES PENDIENTES DEL WEBSOCKET
+    // ========================================================
+
+    struct FPendingWebSocketMessage
+    {
+        uint64 ConnectionGeneration = 0;
+        FString Message;
+    };
+
+    // Cola MPSC: varios productores y un consumidor.
+    // El productor es el callback del WebSocket.
+    // El consumidor es el ticker del Game Thread.
+    TSharedPtr<
+        TQueue<FPendingWebSocketMessage, EQueueMode::Mpsc>,
+        ESPMode::ThreadSafe
+    > PendingWebSocketMessages;
+
+    // Límite de mensajes procesados por actualización.
+    static constexpr int32 MaxMessagesPerTick = 100;
 
     // ========================================================
     // ESTADO DE CONEXIÓN

@@ -72,7 +72,17 @@ void UCryptoFinanceSubsystem::Initialize(
     ConnectionStartedAtSeconds = 0.0;
 
     // --------------------------------------------------------
-    // 1. ASEGURAR EL MÓDULO WEBSOCKETS
+    // 1. CREAR LA COLA DE MENSAJES DEL WEBSOCKET
+    // --------------------------------------------------------
+
+    PendingWebSocketMessages =
+        MakeShared<
+        TQueue<FPendingWebSocketMessage, EQueueMode::Mpsc>,
+        ESPMode::ThreadSafe
+        >();
+
+    // --------------------------------------------------------
+    // 2. ASEGURAR EL MÓDULO WEBSOCKETS
     // --------------------------------------------------------
 
     if (!FModuleManager::Get().IsModuleLoaded(TEXT("WebSockets")))
@@ -83,7 +93,7 @@ void UCryptoFinanceSubsystem::Initialize(
     }
 
     // --------------------------------------------------------
-    // 2. ESTABLECER EL CATÁLOGO VISUAL DEFINITIVO
+    // 3. ESTABLECER EL CATÁLOGO VISUAL DEFINITIVO
     // --------------------------------------------------------
 
     /*
@@ -97,7 +107,7 @@ void UCryptoFinanceSubsystem::Initialize(
     TargetSymbols = BuildVantageDefaultCatalog();
 
     // --------------------------------------------------------
-    // 3. NORMALIZAR Y DEDUPLICAR
+    // 4. NORMALIZAR Y DEDUPLICAR
     // --------------------------------------------------------
 
     TSet<FString> UniqueSymbols;
@@ -119,7 +129,7 @@ void UCryptoFinanceSubsystem::Initialize(
     TargetSymbols = MoveTemp(NormalizedSymbols);
 
     // --------------------------------------------------------
-    // 4. CREAR ESTADOS INICIALES
+    // 5. CREAR ESTADOS INICIALES
     // --------------------------------------------------------
 
     {
@@ -146,20 +156,20 @@ void UCryptoFinanceSubsystem::Initialize(
     }
 
     // --------------------------------------------------------
-    // 5. CONFIGURAR INTERVALOS
+    // 6. CONFIGURAR INTERVALOS
     // --------------------------------------------------------
 
     UpdateInterval = FMath::Clamp(UpdateInterval, 0.2f, 0.3f);
 
     // --------------------------------------------------------
-    // 6. ACTIVAR DISTRIBUCIÓN Y WATCHDOG
+    // 7. ACTIVAR DISTRIBUCIÓN Y WATCHDOG
     // --------------------------------------------------------
 
     SetupTicker();
     SetupWatchdogTicker();
 
     // --------------------------------------------------------
-    // 7. CONSULTAR BINANCE ANTES DE ABRIR EL WEBSOCKET
+    // 8. CONSULTAR BINANCE ANTES DE ABRIR EL WEBSOCKET
     // --------------------------------------------------------
 
     RequestExchangeInfo();
@@ -238,6 +248,10 @@ void UCryptoFinanceSubsystem::Deinitialize()
             SocketToClose->Close();
         }
     }
+
+    // Los callbacks que aún estén activos conservan su propia
+    // referencia a la cola. El subsistema deja de consumirla.
+    PendingWebSocketMessages.Reset();
 
     UE_LOG(
         LogTemp,

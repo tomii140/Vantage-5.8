@@ -1,4 +1,5 @@
-﻿#include "Core/CryptoFinanceSubsystem.h"
+﻿
+#include "Core/CryptoFinanceSubsystem.h"
 
 // ------------------------------------------------------------
 // MÓDULOS Y DEPENDENCIAS
@@ -224,34 +225,31 @@ void UCryptoFinanceSubsystem::ConnectWebSocket()
     // RECEPCIÓN DE MENSAJES
     // --------------------------------------------------------
 
+    /*
+     * Los mensajes no generan tareas individuales en el Game Thread.
+     *
+     * El callback escribe directamente en una cola MPSC independiente
+     * del UObject. El ticker consume la cola desde el Game Thread.
+     */
+    const TSharedPtr<
+        TQueue<FPendingWebSocketMessage, EQueueMode::Mpsc>,
+        ESPMode::ThreadSafe
+    > MessageQueue = PendingWebSocketMessages;
+
     WebSocket->OnMessage().AddLambda(
-        [WeakThis, ThisGeneration](const FString& MessageString)
+        [MessageQueue, ThisGeneration](const FString& MessageString)
         {
-            AsyncTask(
-                ENamedThreads::GameThread,
-                [WeakThis, ThisGeneration, MessageString]()
-                {
-                    if (!WeakThis.IsValid())
-                    {
-                        return;
-                    }
+            if (!MessageQueue.IsValid())
+            {
+                return;
+            }
 
-                    UCryptoFinanceSubsystem* Subsystem = WeakThis.Get();
+            FPendingWebSocketMessage PendingMessage;
 
-                    if (!Subsystem ||
-                        Subsystem->bIsShuttingDown ||
-                        !Subsystem->IsCurrentConnection(ThisGeneration) ||
-                        Subsystem->ConnectionState != EConnectionState::Connected)
-                    {
-                        return;
-                    }
+            PendingMessage.ConnectionGeneration = ThisGeneration;
+            PendingMessage.Message = MessageString;
 
-                    Subsystem->LastMessageTimeSeconds =
-                        FPlatformTime::Seconds();
-
-                    Subsystem->ProcessWebSocketMessage(MessageString);
-                }
-            );
+            MessageQueue->Enqueue(MoveTemp(PendingMessage));
         }
     );
 
