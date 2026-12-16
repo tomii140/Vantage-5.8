@@ -1,5 +1,5 @@
 ﻿
-#include "ACryptoSlotActor.h"
+#include "Terminal/Terminal/ACryptoSlotActor.h"
 
 // Componentes.
 #include "Components/SceneComponent.h"

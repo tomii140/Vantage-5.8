@@ -1,6 +1,6 @@
-#include "ACryptoTerminalActor.h"
+#include "Terminal/Terminal/ACryptoTerminalActor.h"
 
-#include "ACryptoSlotActor.h"
+#include "Terminal/Terminal/ACryptoSlotActor.h"
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 

@@ -4,7 +4,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "IWebSocket.h"
 #include "Containers/Ticker.h"
-#include "FCryptoAssetStatus.h"
+#include "Crypto/FCryptoAssetStatus.h"
 #include "HttpFwd.h"
 #include "Dom/JsonObject.h"
 #include "CryptoFinanceSubsystem.generated.h"

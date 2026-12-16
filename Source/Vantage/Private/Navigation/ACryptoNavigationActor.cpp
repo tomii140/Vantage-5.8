@@ -1,11 +1,11 @@
 
-#include "ACryptoNavigationActor.h"
+#include "Navigation/Navigation/ACryptoNavigationActor.h"
 
 // Terminal principal.
-#include "ACryptoTerminalActor.h"
+#include "Terminal/Terminal/ACryptoTerminalActor.h"
 
 // Clase base nativa del widget de navegación.
-#include "CryptoNavigationWidget.h"
+#include ""Navigation/Navigation/CryptoNavigationWidget.h"
 
 // Componentes.
 #include "Components/SceneComponent.h"

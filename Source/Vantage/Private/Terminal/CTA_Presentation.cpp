@@ -1,7 +1,7 @@
-#include "ACryptoTerminalActor.h"
+#include "Terminal/Terminal/ACryptoTerminalActor.h"
 
-#include "ACryptoSlotActor.h"
-#include "CryptoFinanceSubsystem.h"
+#include "Terminal/Terminal/ACryptoSlotActor.h"
+#include "Core/CryptoFinanceSubsystem.h"
 #include "Engine/Texture2D.h"
 
 // ============================================================

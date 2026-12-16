@@ -1,8 +1,8 @@
 
-#include "CryptoNavigationWidget.h"
+#include ""Navigation/Navigation/CryptoNavigationWidget.h"
 
 // Terminal.
-#include "ACryptoTerminalActor.h"
+#include "Terminal/Terminal/ACryptoTerminalActor.h"
 
 // Componentes UMG.
 #include "Components/Button.h"

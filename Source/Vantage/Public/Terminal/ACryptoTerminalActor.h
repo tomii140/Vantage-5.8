@@ -3,7 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-#include "CryptoFinanceSubsystem.h"
+#include "Core/CryptoFinanceSubsystem.h"
 #include "ACryptoTerminalActor.generated.h"
 
 class ACryptoSlotActor;

@@ -1,6 +1,6 @@
-#include "ACryptoTerminalActor.h"
+#include "Terminal/Terminal/ACryptoTerminalActor.h"
 
-#include "CryptoFinanceSubsystem.h"
+#include "Core/CryptoFinanceSubsystem.h"
 
 // ============================================================
 // SNAPSHOT FILTRADA: DATA + STATUS

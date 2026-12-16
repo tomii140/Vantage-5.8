@@ -1,8 +1,8 @@
-#include "ACryptoTerminalActor.h"
+#include "Terminal/Terminal/ACryptoTerminalActor.h"
 
-#include "ACryptoSlotActor.h"
+#include "Terminal/Terminal/ACryptoSlotActor.h"
 #include "Components/SceneComponent.h"
-#include "CryptoFinanceSubsystem.h"
+#include "Core/CryptoFinanceSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
