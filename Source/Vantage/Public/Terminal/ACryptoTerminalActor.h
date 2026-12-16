@@ -229,7 +229,9 @@ private:
 
     void CreateSlotActors();
 
-    void UpdateVisibleSlots();
+    void UpdateVisibleSlots(
+        const TArray<FCryptoAssetData>* UpdatedAssets = nullptr
+    );
 
     void ClampScrollOffset(int32 TotalAssets);
 

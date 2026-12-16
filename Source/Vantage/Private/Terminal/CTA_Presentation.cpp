@@ -1,3 +1,4 @@
+
 #include "Terminal/ACryptoTerminalActor.h"
 
 #include "Terminal/ACryptoSlotActor.h"
@@ -25,7 +26,7 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
         return false;
     }
 
-    // Coincidencia exacta.
+    // Buscar coincidencia exacta.
     for (const TPair<FString, TObjectPtr<UTexture2D>>& Entry : CoinTextureMap)
     {
         const FString NormalizedKey =
@@ -40,7 +41,7 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
         }
     }
 
-    // Coincidencia por símbolo base, eliminando USDT.
+    // Buscar coincidencia utilizando el símbolo base sin USDT.
     const FString MarketSuffix = TEXT("USDT");
 
     if (!NormalizedSymbol.EndsWith(
@@ -81,7 +82,9 @@ bool ACryptoTerminalActor::ResolveAssetPresentation(
 // ACTUALIZACIÓN DE SLOTS VISIBLES
 // ============================================================
 
-void ACryptoTerminalActor::UpdateVisibleSlots()
+void ACryptoTerminalActor::UpdateVisibleSlots(
+    const TArray<FCryptoAssetData>* UpdatedAssets
+)
 {
     // 1. VALIDAR SUBSYSTEM
 
@@ -116,15 +119,97 @@ void ACryptoTerminalActor::UpdateVisibleSlots()
         return;
     }
 
-    // 3. OBTENER SNAPSHOT FILTRADA
+    // 3. PREPARAR DATOS Y ESTADOS
 
     TArray<FCryptoAssetData> OrderedAssets;
     TArray<FCryptoAssetStatus> OrderedStatuses;
 
-    GetFilteredAssetSnapshot(
-        OrderedAssets,
-        OrderedStatuses
-    );
+    if (UpdatedAssets != nullptr)
+    {
+        // Reutilizar el snapshot que ya construyó el Subsystem.
+        OrderedAssets = *UpdatedAssets;
+
+        // Obtener únicamente los estados del catálogo.
+        // Mantienen el mismo orden que TargetSymbols.
+        FinanceSubsystem->GetOrderedAssetStatuses(
+            OrderedStatuses
+        );
+
+        // Aplicar el filtro sin reconstruir el snapshot financiero.
+        if (bHideInactiveSlots)
+        {
+            TArray<FCryptoAssetData> FilteredAssets;
+            TArray<FCryptoAssetStatus> FilteredStatuses;
+
+            FilteredAssets.Reserve(OrderedAssets.Num());
+            FilteredStatuses.Reserve(OrderedAssets.Num());
+
+            for (int32 Index = 0; Index < OrderedAssets.Num(); ++Index)
+            {
+                const bool bHasStatus =
+                    OrderedStatuses.IsValidIndex(Index);
+
+                const bool bIsInactive =
+                    bHasStatus &&
+                    OrderedStatuses[Index].Status ==
+                    ECryptoAssetStatus::Inactive;
+
+                if (bIsInactive)
+                {
+                    continue;
+                }
+
+                FilteredAssets.Add(OrderedAssets[Index]);
+
+                if (bHasStatus)
+                {
+                    FilteredStatuses.Add(OrderedStatuses[Index]);
+                }
+                else
+                {
+                    FCryptoAssetStatus DefaultStatus;
+
+                    DefaultStatus.Status = ECryptoAssetStatus::NoData;
+                    DefaultStatus.Reason =
+                        TEXT("No se pudo obtener el estado del activo.");
+
+                    DefaultStatus.bMarketAvailable = false;
+                    DefaultStatus.bHasValidStatus = false;
+
+                    FilteredStatuses.Add(MoveTemp(DefaultStatus));
+                }
+            }
+
+            OrderedAssets = MoveTemp(FilteredAssets);
+            OrderedStatuses = MoveTemp(FilteredStatuses);
+        }
+        else
+        {
+            // Completar estados faltantes para conservar arrays paralelos.
+            while (OrderedStatuses.Num() < OrderedAssets.Num())
+            {
+                FCryptoAssetStatus DefaultStatus;
+
+                DefaultStatus.Status = ECryptoAssetStatus::NoData;
+                DefaultStatus.Reason =
+                    TEXT("No se pudo obtener el estado del activo.");
+
+                DefaultStatus.bMarketAvailable = false;
+                DefaultStatus.bHasValidStatus = false;
+
+                OrderedStatuses.Add(MoveTemp(DefaultStatus));
+            }
+        }
+    }
+    else
+    {
+        // Navegación, cambios de filtro y actualizaciones manuales.
+        // En estos casos se obtiene el snapshot completo.
+        GetFilteredAssetSnapshot(
+            OrderedAssets,
+            OrderedStatuses
+        );
+    }
 
     // 4. SI NO HAY ACTIVOS VISIBLES
 
@@ -169,8 +254,7 @@ void ACryptoTerminalActor::UpdateVisibleSlots()
         const int32 AssetIndex =
             GlobalScrollOffset + SlotIndex;
 
-        // Slot sin activo asignado.
-
+        // Ocultar slots sin activos asignados.
         if (!OrderedAssets.IsValidIndex(AssetIndex))
         {
             Slot->SetActorHiddenInGame(true);
@@ -182,8 +266,7 @@ void ACryptoTerminalActor::UpdateVisibleSlots()
         const FCryptoAssetData& AssetData =
             OrderedAssets[AssetIndex];
 
-        // Obtener estado del mercado.
-
+        // Obtener el estado correspondiente.
         FCryptoAssetStatus AssetStatus;
 
         if (OrderedStatuses.IsValidIndex(AssetIndex))
@@ -213,7 +296,6 @@ void ACryptoTerminalActor::UpdateVisibleSlots()
         }
 
         // Resolver KEY y textura.
-
         FString AssetKey;
         UTexture2D* IconTexture = nullptr;
 
@@ -223,11 +305,11 @@ void ACryptoTerminalActor::UpdateVisibleSlots()
             IconTexture
         );
 
-        // Actualizar actor.
-
+        // Actualizar visibilidad.
         Slot->SetActorHiddenInGame(false);
         Slot->SetActorEnableCollision(true);
 
+        // Inicializar o actualizar el slot.
         Slot->InitSlot(
             AssetData,
             AssetStatus,
@@ -236,7 +318,6 @@ void ACryptoTerminalActor::UpdateVisibleSlots()
         );
 
         // Actualizar posición.
-
         Slot->SetActorRelativeLocation(
             CalculateSlotPosition(
                 SlotIndex,
@@ -286,5 +367,6 @@ void ACryptoTerminalActor::HandleCryptoDataUpdated(
     const TArray<FCryptoAssetData>& UpdatedAssets
 )
 {
-    UpdateVisibleSlots();
+    // Reutilizar directamente el snapshot recibido del Subsystem.
+    UpdateVisibleSlots(&UpdatedAssets);
 }
