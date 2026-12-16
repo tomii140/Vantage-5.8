@@ -103,10 +103,10 @@ Asset pagination      3D slot visualization
 Source/
 └── Vantage/
     ├── Public/
-    │   ├── ACryptoSlotActor.h
-    │   ├── ACryptoTerminalActor.h
-    │   ├── CryptoFinanceSubsystem.h
-    │   └── CryptoInteractableInterface.h
+    │   ├── Terminal/ACryptoSlotActor.h
+    │   ├── Terminal/ACryptoTerminalActor.h
+    │   ├── Core/CryptoFinanceSubsystem.h
+    │   └── Interface/CryptoInteractableInterface.h
     │
     ├── Private/
     │   ├── ACryptoSlotActor.cpp
