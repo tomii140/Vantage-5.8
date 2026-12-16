@@ -1,4 +1,4 @@
-#include "Terminal/Terminal/ACryptoTerminalActor.h"
+#include "Terminal/ACryptoTerminalActor.h"
 
 #include "Core/CryptoFinanceSubsystem.h"
 
